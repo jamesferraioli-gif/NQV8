@@ -24,6 +24,12 @@ import { callAnthropicText, isRetryableAIError } from './_ai.js';
 
 export const PLAN_CATEGORIES = ['Frontend', 'Backend', 'Database', 'Auth', 'API', 'Infrastructure', 'Testing', 'Design', 'Marketing', 'Legal', 'Other'];
 const NODES_MIN = 10, NODES_MAX = 22, GROUP_SIZE = 4;
+// The thirteen stages of the product development guide (index.html, NQV_GUIDE).
+// Every part of a plan is filed under one, and a founder's unfinished stages
+// become parts of the plan.
+export const GUIDE_STAGES = ['Find a problem worth solving', 'Talk to the people who have the problem', 'Understand the market and the alternatives', 'Define the solution and name the riskiest assumptions', 'Test demand before building', 'Build the minimum viable product', 'Launch and get the first users', 'Measure, learn and reach product-market fit', 'Make the business model work', 'Set up the company properly', 'Go to market and grow', 'Raise money, if and when it is needed', 'Scale the team and the product'];
+/// Stage numbers a client sent, kept only if they are whole numbers from 1 to 13.
+export const stageList = v => [...new Set((Array.isArray(v) ? v : []).map(Number).filter(n => Number.isInteger(n) && n >= 1 && n <= GUIDE_STAGES.length))].sort((a, b) => a - b);
 
 // ── calling the model ───────────────────────────────────────────────────
 /// The JSON object inside a completion, tolerating a code fence or a stray
@@ -83,6 +89,7 @@ export function normalisePlan(outline, details) {
             description: str(d.description || n.summary, 700),
             category: pick(n.category, PLAN_CATEGORIES, 'Other'),
             phase: phaseNames.length ? pick(n.phase, phaseNames, phaseNames[0]) : str(n.phase, 60),
+            guideStage: stageList([n.guideStage])[0] || null,
             priority: pick(n.priority, ['critical', 'high', 'normal'], 'normal'),
             estimatedHours: hours,
             dependencies: list(n.dependencies, 6, 90),
@@ -154,7 +161,7 @@ Project name: ${quoteInput(input.name, 120) || 'Untitled project'}
 ${row('Tech stack chosen', input.stack) || 'Tech stack chosen: none — recommend one and say why\n'}${row('Stage', input.stage)}${row('Who is building it', input.team)}${row('Target launch', input.timeline)}${row('Budget for outside builders', input.budget)}${row('What already exists', input.existing)}
 What they are building:
 ${quoteInput(input.description, 6000)}
-</founder_input>`;
+${input.guideBrief ? `\nTheir own notes from their product development workbook (customers, market, tests, business model, company):\n${quoteInput(input.guideBrief, 5000)}\n` : ''}</founder_input>`;
 }
 
 export function outlinePrompt(input) {
@@ -183,7 +190,8 @@ Write the development plan at outline level as this JSON object:
     "priority": "critical (launch is blocked without it), high, or normal",
     "estimatedHours": 0,
     "dependencies": ["exact titles of the parts that must be finished first"],
-    "summary": "one sentence: what gets built"
+    "summary": "one sentence: what gets built",
+    "guideStage": 6
   }],
   "risks": [{ "risk": "", "likelihood": "low|medium|high", "impact": "low|medium|high", "mitigation": "the concrete thing to do about it" }],
   "openQuestions": ["a decision only the founder can make, and why it matters to the build"],
@@ -195,7 +203,21 @@ Requirements:
 - 3 to 5 phases, ordered from foundation to launch.
 - ${NODES_MIN} to ${NODES_MAX} parts in build order. Each should be something one person could be hired to deliver and that can be checked when finished. Include the unglamorous ones a real launch needs: accounts and permissions, error handling, deployment, monitoring, testing, and anything legal or payment-related this product requires.
 - 4 to 8 risks that are real for this product, not generic software risks.
-- Dependencies must use the exact title of another part.`;
+- Dependencies must use the exact title of another part.
+- guideStage: the number of the stage below that the part mostly serves. Building the product is stage 6.
+${GUIDE_STAGES.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}${guideRequirement(input)}`;
+}
+
+/// What the plan must add for a founder who is working through the guide and
+/// has stages still open. Nothing for a founder with no workbook.
+export function guideRequirement(input) {
+    const open = stageList(input && input.guideOpen), done = stageList(input && input.guideDone);
+    if (!open.length && !done.length) return '';
+    const names = list => list.map(n => `${n} ${GUIDE_STAGES[n - 1]}`).join('; ');
+    return `
+- The founder is working through those thirteen stages. Finished: ${done.length ? names(done) : 'none yet'}. Not finished: ${open.length ? names(open) : 'none'}.
+- For each unfinished stage from 1 to 10 that should happen before or alongside this build, include one part for that work, written for THIS product: who to interview and what to learn, the demand test and its pass line, the pricing research, the company paperwork, how the first users are recruited, the product-market fit survey. Put each in the phase where it belongs, with category Marketing, Legal or Other. At most 5 such parts, the earliest stages first. They count towards the ${NODES_MIN} to ${NODES_MAX}.
+- Add no parts for finished stages, and none for stages 11 to 13 unless the product is already live. Use what their workbook notes say; do not restate them back.`;
 }
 
 export function detailPrompt(input, outline, group) {
