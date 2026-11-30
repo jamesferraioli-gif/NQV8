@@ -153,7 +153,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
-    <link rel="stylesheet" href="/public/styles.css?v=95fe32632d">
+    <link rel="stylesheet" href="/public/styles.css?v=7dde918087">
 </head>
 
 <body class="bg-black text-white min-h-screen">
@@ -17406,7 +17406,7 @@ async function submitNewFlowMap(useAI = false) {
             const parsed = await runPaidAIJob({
                 kind:    'generate-flowmap',
                 voucher: _voucherFlow,
-                input:   Object.assign({ name: companyName, description, stack, companyId: selectedFlowmapProjectId }, planFormExtras()),
+                input:   Object.assign({ name: companyName, description, stack, companyId: selectedFlowmapProjectId }, planFormExtras(), await planGuideExtra(selectedFlowmapProjectId)),
                 timeoutMs: 480000,
                 onProgress: (s) => {
                     if (s === 'running') setStatus('Claude is writing your plan: first the architecture and phases, then every part in detail. 2 to 3 minutes — keep this window open.');
@@ -22484,6 +22484,700 @@ async function showCompanyAnalytics(companyId) {
 }
 
 /// The same list, shaped like a query result, for code written against one.
+// ====================== PRODUCT DEVELOPMENT GUIDE ======================
+// The thirteen stages of building a product company, the same for every
+// product. A founder can read it, or fill it in for one of their products:
+// that copy is a workbook, saved with every version kept, and it feeds the
+// plan Claude writes for that product.
+//
+// Each stage: n, phase, title, point, steps, done ("you are done when"),
+// avoid (common mistakes), src ([label, url]) and fields ([key, question, hint]).
+const NQV_GUIDE = [
+    { n: 1, phase: 'Discover', title: 'Find a problem worth solving',
+      point: 'Start from a problem, not a product. The most common way a startup fails is by building something nobody needs, and that mistake is made here.',
+      steps: [
+          'Write the problem in one sentence: who has it, what they are trying to do, and what gets in the way. Do not mention your solution.',
+          'Check where the idea came from. The strongest ideas are problems the founder has personally, can build a fix for, and that few others think are worth doing.',
+          'Score the problem against six traits: popular, growing, urgent, expensive, mandatory, frequent. A good problem has at least one and ideally several.',
+          'Name the narrow group that wants this badly right now. A small number of people with an intense need beats a large number with a mild one.',
+          'Ask who would use a rough first version from an unknown team. If nobody comes to mind, the need is not sharp enough yet.',
+          'Write down why you. What do you know, or what can you build, that makes you the right person for this problem?'
+      ],
+      done: ['You can state the problem in one sentence without describing a product.', 'You can name specific people or companies who have it today.', 'You have a reason to believe it is at least one of urgent, expensive, mandatory or frequent.'],
+      avoid: ['Starting from a technology and hunting for a problem to attach it to.', 'Avoiding a good problem because the work looks tedious. The tedious problems are often the best ones because everyone else avoids them.', 'Dropping an idea because competitors exist. A crowded market usually means demand is real.'],
+      src: [['Paul Graham, How to Get Startup Ideas', 'https://paulgraham.com/startupideas.html'], ['Kevin Hale, YC Startup School', 'https://www.ycombinator.com/blog/startup-school-week-1-recap-kevin-hale-and-eric-migicovsky']],
+      fields: [
+          ['problem', 'The problem, in one sentence', 'Who has it, what they are trying to do, and what gets in the way. No product yet.'],
+          ['who', 'Who has it today', 'The narrow group that wants this badly right now. Name real people or companies if you can.'],
+          ['worth', 'Why it is worth solving', 'Which of urgent, expensive, mandatory or frequent applies, and how you know.'],
+          ['whyyou', 'Why you', 'What you know or can build that makes you the right person for it.']
+      ] },
+    { n: 2, phase: 'Discover', title: 'Talk to the people who have the problem',
+      point: 'Before building anything, confirm the problem with the people who have it. There are no facts inside your building.',
+      steps: [
+          'List the people who match the narrow group from stage 1. Start with warm introductions; friends and coworkers are fine for the first few.',
+          'Before each conversation, agree on the three things you most need to learn. Remove any question desk research can answer.',
+          'Talk about their life instead of your idea, ask about specifics in the past instead of opinions about the future, and listen more than you talk.',
+          'Ask: what is the hardest part about doing this? Tell me about the last time you ran into it. Why was that hard? What have you done to try to solve it? What do you not love about the solutions you have tried?',
+          'Put numbers on the pain: what it costs them in time or money, how often it happens, and whether they have the budget and authority to buy a fix.',
+          'End every conversation by asking who else you should talk to.',
+          'Write notes the same day, with exact quotes, where the whole team can read them.',
+          'Keep going until the answers stop surprising you. If ten people give ten different answers, your group is too broad: narrow it and start again.'
+      ],
+      done: ['Most of the people you spoke to described the problem without being prompted.', 'Several are already spending time or money on a workaround.', 'You can describe the customer and the problem in their words, not yours.'],
+      avoid: ['Pitching. Once you describe your idea, people stop talking about their problem and start being polite about yours.', 'Asking hypotheticals such as "would you use this?" Answers about the future are unreliable.', 'Treating compliments as evidence. A compliment costs the speaker nothing.', 'Delegating the conversations. Founders need to hear it first-hand.'],
+      src: [['The Mom Test, book notes', 'https://mtlynch.io/book-reports/the-mom-test/'], ['Eric Migicovsky, How to Talk to Users', 'https://www.ycombinator.com/blog/startup-school-week-1-recap-kevin-hale-and-eric-migicovsky'], ['Steve Blank, customer development', 'https://en.wikipedia.org/wiki/Customer_development']],
+      fields: [
+          ['people', 'Who you have spoken to', 'How many people, and what kind. Add to this as you go.'],
+          ['heard', 'What they said, in their words', 'The quotes and patterns that came up without prompting.'],
+          ['workarounds', 'What they do about it today', 'The workarounds they use and what those cost them in time or money.'],
+          ['numbers', 'The size of the pain', 'How often it happens, what it costs, and who has the budget and authority to buy a fix.']
+      ] },
+    { n: 3, phase: 'Discover', title: 'Understand the market and the alternatives',
+      point: 'A real problem is not enough. Enough people must have it, and you must know what they use today.',
+      steps: [
+          'Size the market from the bottom up: number of customers times yearly revenue per customer. Count customers from a source you can cite.',
+          'Use a top-down figure only as a sanity check. "One percent of a huge market" is an assumption, not evidence.',
+          'List every alternative the customer has today, including spreadsheets, hiring someone, and doing nothing.',
+          'For each alternative, write what customers dislike about it. That list is where your product has room.',
+          'Answer "why now?" What changed in technology, regulation, cost or behaviour that makes this possible or necessary today?',
+          'Check that the narrow starting group leads somewhere bigger.'
+      ],
+      done: ['You have a bottom-up market number with assumptions someone else could check.', 'You can name the three alternatives customers use most and the main complaint about each.', 'You have a one-sentence answer to "why now?"'],
+      avoid: ['Claiming a 10% share. Recent technology companies typically reached 0.1% to 2% of their market by the time they went public.', 'For a marketplace, counting the total value of transactions instead of the fee you would keep.', 'Using a global figure when you will only sell in one country.', 'Saying "we have no competitors." Doing nothing is a competitor.'],
+      src: [['Pear VC, Market Sizing Guide', 'https://pear.vc/market-sizing-guide/'], ['Sequoia, Writing a Business Plan', 'https://sequoiacap.com/article/writing-a-business-plan'], ['Marc Andreessen, The Only Thing That Matters', 'https://web.stanford.edu/class/ee204/ProductMarketFit.html']],
+      fields: [
+          ['size', 'Market size, bottom up', 'Customers times yearly revenue per customer, with where each number comes from.'],
+          ['alternatives', 'What customers use today', 'The top three alternatives, including doing nothing, and the main complaint about each.'],
+          ['whynow', 'Why now', 'What changed that makes this possible or necessary today.'],
+          ['path', 'Where it goes next', 'The bigger market your first group leads to.']
+      ] },
+    { n: 4, phase: 'Define', title: 'Define the solution and name the riskiest assumptions',
+      point: 'Describe what you will build, and treat that description as a set of guesses to test. Hold the problem and the customer tightly and the solution loosely.',
+      steps: [
+          'Sketch the whole business on one page in one sitting: customers, problem, value proposition, solution, channels, revenue and costs, key numbers, and what you have that is hard to copy.',
+          'Write your positioning in this order: what customers would do if you did not exist, what you have that those alternatives do not, what that difference means for the customer, which customers care most, and the category that makes your value obvious.',
+          'State how much better you are. An obvious improvement is roughly ten times better on something the customer cares about, not two or three.',
+          'List the assumptions the plan depends on. Two always belong on the list: that people get value once they use it, and that new customers will find it.',
+          'Rank the assumptions by how likely each is to be wrong and how fatal that would be. The top one is what you test first in stage 5.',
+          'For each top assumption, write in advance what result would prove it wrong.'
+      ],
+      done: ['You have a one-sentence value proposition a stranger understands.', 'You have a ranked list of assumptions, each with a test and a pass or fail line.'],
+      avoid: ['Listing features in place of the value they produce.', 'Writing a long business plan. A fixed plan rarely survives contact with customers.', 'Testing the easy assumptions first because they are comfortable.'],
+      src: [['Ash Maurya, Running Lean', 'https://www.oreilly.com/library/view/running-lean-3rd/9781098108762/ch01.html'], ['April Dunford, A Quickstart Guide to Positioning', 'https://www.lennysnewsletter.com/p/positioning'], ['The Lean Startup, notes', 'https://sive.rs/book/LeanStartup']],
+      fields: [
+          ['value', 'Value proposition, in one sentence', 'Who it is for, what it lets them do, and why that beats what they use now.'],
+          ['solution', 'What you will build', 'What the product is and what it does. Name the main things a user can do with it.'],
+          ['better', 'How it is different and how much better', 'What you have that the alternatives do not, and what that means for the customer.'],
+          ['assumptions', 'Riskiest assumptions, ranked', 'What must be true for this to work, most doubtful first, each with the result that would prove it wrong.']
+      ] },
+    { n: 5, phase: 'Define', title: 'Test demand before building',
+      point: 'Find the cheapest way to learn whether people want this, and run it before writing the real product. The measure is what people do, not what they say.',
+      steps: [
+          'Pick the test that fits your riskiest assumption: a page that describes the product and takes sign-ups, a video or clickable mock-up, delivering the service by hand to a few customers, or a product front with a person doing the work behind it.',
+          'Set the pass line before you start, for example "20 sign-ups from 100 visitors." A result with no target cannot fail, so it teaches nothing.',
+          'Ask for a commitment, not an opinion. Commitments are ranked by what the person gives up: time, reputation, or money.',
+          'Test willingness to pay directly. Offer a paid option before the feature exists and see who takes it.',
+          'Put a simple one-page site up early so people you talk to have something to refer back to.',
+          'Compare the result with the pass line. If it fails, go back to stage 2 or stage 4 with what you learned.'
+      ],
+      done: ['At least one test met the pass line you set in advance.', 'You have a list of people who gave up time, reputation or money, and who expect to hear from you when it is ready.'],
+      avoid: ['Counting interest as demand. "Sounds great, let me know when it launches" is a compliment.', 'Leaving a meeting without knowing the next step.', 'Building for months to avoid finding out.'],
+      src: [['Four kinds of first test', 'https://www.shortform.com/blog/minimum-viable-product-examples-mvp/'], ['The Mom Test, book notes', 'https://mtlynch.io/book-reports/the-mom-test/']],
+      fields: [
+          ['test', 'The test you ran or will run', 'Which kind of test, and which assumption it checks.'],
+          ['passline', 'The pass line, set in advance', 'The number that means yes, written before you start.'],
+          ['result', 'What happened', 'The actual numbers, and what you concluded.'],
+          ['commitments', 'Who committed', 'People who gave up time, reputation or money, and what each one gave.']
+      ] },
+    { n: 6, phase: 'Build', title: 'Build the minimum viable product',
+      point: 'Build the smallest thing that solves the most important problem for your first few customers, in weeks and not months. Its job is to start the learning, not to impress anyone.',
+      steps: [
+          'Write down every feature you think you need before launch. Then cut everything that is not essential for the first customers.',
+          'Set a time box. Ask what you could ship in three weeks, and build only that.',
+          'Aim for the 90% solution that is available now over the complete one that takes too long.',
+          'Do by hand anything you can. Automate a step only when the manual version becomes the bottleneck.',
+          'Decide who builds each part. Work that needs skills the team lacks can go to outside builders with a written scope, a deadline and a clear definition of done.',
+          'Put basic measurement in from day one: who signed up, what they did, whether they came back.',
+          'Make sure the company owns what gets built. Anyone who writes code or designs for you should assign the work to the company (see stage 10).'
+      ],
+      done: ['A real customer can use it to solve the core problem, even if it is rough.', 'You can see what each user does in the product.'],
+      avoid: ['Waiting for it to be good. Many very large companies started with something most people would have called bad.', 'Falling in love with the first version. It is a starting point.', 'Building a heavy first version when a lean one would do.'],
+      src: [['Michael Seibel, How to Plan an MVP', 'https://www.producthunt.com/discussions/michael-seibel-how-to-plan-an-mvp-summary'], ["YC's Essential Startup Advice", 'https://www.ycombinator.com/blog/ycs-essential-startup-advice/'], ["Paul Graham, Do Things That Don't Scale", 'https://www.paulgraham.com/ds.htm']],
+      fields: [
+          ['scope', 'What the first version must do', 'The few things a customer must be able to do on day one.'],
+          ['cut', 'What you are leaving out for now', 'Everything you decided can wait until after launch.'],
+          ['timebox', 'Time box and target date', 'How long you are giving the first version.'],
+          ['builders', 'Who builds what', 'What the team builds, what goes to outside builders, and what is done by hand for now.'],
+          ['measure', 'What you will measure', 'The few things you will track from day one.']
+      ] },
+    { n: 7, phase: 'Build', title: 'Launch and get the first users',
+      point: 'Launch as soon as the product is useful to someone, then go and get users one at a time. A launch just means starting to get customers.',
+      steps: [
+          'Launch when the product does one thing well enough to outweigh its flaws.',
+          'Recruit the first users by hand. Do not wait for them to arrive.',
+          'Start in a deliberately narrow market and win it before widening.',
+          'Give early users far more attention than could ever scale. Onboard them yourself, fix their problems the same day, and ask what nearly stopped them.',
+          'If you sell to companies, pick one customer and build exactly what they need. What one real customer needs is usually what others need.',
+          'Aim first for 10 to 100 customers who love the product. A small group who love it is worth more than a large group who mildly like it.',
+          'Talk to every early user.'
+      ],
+      done: ['You have a first group of users, ideally 10 or more, who use the product without being reminded.', 'You know, from talking to them, why each one came and what they use it for.'],
+      avoid: ['Betting on a big launch. What counts is the effort afterwards.', 'Counting on a partnership with a large company to bring users.', 'Chasing press, conferences and awards unless they directly win customers.', 'Building every feature a user asks for. Solve the most acute problem first.'],
+      src: [["Paul Graham, Do Things That Don't Scale", 'https://www.paulgraham.com/ds.htm'], ["YC's Essential Startup Advice", 'https://www.ycombinator.com/blog/ycs-essential-startup-advice/']],
+      fields: [
+          ['market', 'Your first, narrow market', 'The small group you will win first.'],
+          ['recruit', 'How you are recruiting users by hand', 'Exactly what you are doing to get each of the first users.'],
+          ['users', 'Your first users', 'How many, who they are, and how many came back without being reminded.'],
+          ['learned', 'What you learned from them', 'Why they came, what they use it for, and what nearly stopped them.']
+      ] },
+    { n: 8, phase: 'Fit', title: 'Measure, learn and reach product-market fit',
+      point: 'This is the stage that decides the company. Product-market fit means being in a good market with a product that can satisfy it, and until you have it nothing else should take priority.',
+      steps: [
+          'Choose one or two numbers that define success and judge every task by its effect on them. Revenue is best; active users are a fair stand-in before revenue.',
+          'Define "active" precisely and write it down. Totals that only ever go up, such as sign-ups, hide what is happening.',
+          'Track retention by group: of the users who joined in a given week, how many are still using it weeks later.',
+          'Ask people who used the product at least twice in the last two weeks: "How would you feel if you could no longer use it?" Companies with strong traction almost always have 40% or more answering "very disappointed." About 40 answers is enough to be directional.',
+          'In the same survey ask who would benefit most, what the main benefit is, and how it could be improved.',
+          'Split your work in half. Spend half on what the "very disappointed" group loves, and half on what holds back the "somewhat disappointed" users who value the same main benefit.',
+          'Work in a loop: build a small change, measure it against a prediction made in advance, learn, repeat.',
+          'Hold a regular review: keep going or change direction. If the numbers are not moving after several loops, change something structural.',
+          'Set a weekly growth target and try to hit it every week. 5% to 7% a week is good and 10% is exceptional.'
+      ],
+      done: ['40% or more of active users would be very disappointed to lose the product.', 'Retention flattens: a steady share of each group keeps using it.', 'Growth is coming partly from word of mouth.'],
+      avoid: ['Mistaking a funding round or a bigger team for product-market fit.', 'Spending on growth before retention is good. New users leave as fast as they arrive.', 'Carrying on from belief when the evidence says change.'],
+      src: [['How Superhuman Built an Engine to Find Product-Market Fit', 'https://review.firstround.com/how-superhuman-built-an-engine-to-find-product-market-fit/'], ['Michael Seibel, The Real Product Market Fit', 'https://www.ycombinator.com/blog/the-real-product-market-fit/'], ['Paul Graham, Startup = Growth', 'https://paulgraham.com/growth.html'], ['a16z, 16 Startup Metrics', 'https://a16z.com/16-startup-metrics/']],
+      fields: [
+          ['metric', 'Your one or two key numbers', 'What you measure, and exactly what counts as an active user.'],
+          ['retention', 'Retention', 'Of the users who joined in a given week, how many are still using it weeks later.'],
+          ['survey', 'The "very disappointed" survey', 'How many answered, the share who said very disappointed, and the main benefit they named.'],
+          ['changes', 'What you are changing', 'What you are doubling down on, and what is holding the others back.'],
+          ['growth', 'Growth', 'Your weekly target and what you actually hit.']
+      ] },
+    { n: 9, phase: 'Fit', title: 'Make the business model work',
+      point: 'A product people love still has to earn more than it costs to sell and deliver.',
+      steps: [
+          'Decide who pays, what they pay for, and how often. Write it in one sentence.',
+          'Choose the unit you charge by: per user, per transaction, per project. Pick the one that rises as the customer gets more value.',
+          'Research willingness to pay with four questions: at what price is it too expensive, expensive but worth considering, a really good deal, and too cheap to trust.',
+          'Price on the value created, not on your costs. A rule of thumb is 10% to 30% of the value the customer gets.',
+          'Work out what it costs to win a customer. Include every sales and marketing cost.',
+          'Work out what a customer is worth: the profit they produce each month after the costs of serving them, times how long they stay.',
+          'Compare the two. A customer worth three or more times the cost of winning them is a common rough sign of health.',
+          'Track monthly spending and how many months of cash are left.',
+          'Ask whether you reach profitability on the money you have at current costs and current growth. If not, write a plan that does not depend on raising.',
+          'Revisit pricing every quarter or two.'
+      ],
+      done: ['Customers are paying, and each one is worth clearly more than it cost to win.', 'You know your monthly spending, how long your cash lasts, and whether you reach profitability without raising.'],
+      avoid: ['Pricing too low and never changing it.', 'For a marketplace, reporting the total value of transactions as revenue. Revenue is only the fee you keep.', 'Counting verbal agreements as revenue.', 'Assuming the cost of winning customers stays flat. It usually rises.'],
+      src: [['First Round, The Price Is Right', 'https://review.firstround.com/the-price-is-right-essential-tips-for-nailing-your-pricing-strategy/'], ['a16z on customer value and acquisition cost', 'https://a16z.com/why-do-investors-care-so-much-about-ltvcac/'], ['Paul Graham, Default Alive or Default Dead?', 'https://paulgraham.com/aord.html']],
+      fields: [
+          ['model', 'Who pays for what', 'Who pays, what they pay for, and how often, in one sentence.'],
+          ['price', 'Price and the unit you charge by', 'The price, the unit, and how you arrived at it.'],
+          ['cost', 'What it costs to win a customer', 'Every sales and marketing cost, per customer.'],
+          ['worth', 'What a customer is worth', 'Profit per month after the costs of serving them, times how long they stay.'],
+          ['cash', 'Cash', 'Monthly spending, months of cash left, and whether you reach profitability without raising.']
+      ] },
+    { n: 10, phase: 'Company', title: 'Set up the company properly',
+      point: 'Get the legal and ownership basics right early: they are cheap at the start and expensive to repair later. This stage runs alongside the others. It describes common practice and is not legal advice; the rules differ by country, so use a local lawyer before issuing equity for the first time.',
+      steps: [
+          'Form a legal entity so the company, not the founders personally, owns the product and signs the contracts.',
+          'Agree the founder split and write it down. Equal or near-equal splits are a common recommendation, because the company takes years to build and the early differences are small against that.',
+          'Put every founder on a vesting schedule. A common standard is four years with nothing for the first year, a quarter at the one-year mark, then monthly.',
+          'Have founders buy their shares when the company is formed, while the price is nominal.',
+          'Check whether your country has a tax filing tied to receiving shares that vest over time, and when it is due. These deadlines are often short.',
+          'Have every founder, employee and contractor sign an assignment giving the company ownership of what they create for it.',
+          'Reserve a pool of unissued shares for future hires and contributors. Around 15% is a common starting size.',
+          'Keep one accurate table of every owner and their holding, and update it every time equity is granted.',
+          'Keep signed copies of everything in one place. Investors and buyers will ask for them.',
+          'Open a company bank account and keep company money separate from personal money.'
+      ],
+      done: ['The company exists, owns what has been built for it, and has a current ownership table.', 'Every founder has signed vesting and assignment documents.'],
+      avoid: ['Missing a tax filing deadline tied to founder shares.', 'A cofounder who leaves after three months with a full share.', 'Contractors who built part of the product and never assigned it. This can stall a funding round or a sale.', 'Promising equity verbally and never recording it.'],
+      src: [['Michael Seibel, How to Split Equity Among Co-Founders', 'https://www.ycombinator.com/blog/splitting-equity-among-founders'], ['Stripe Atlas, Equity for Founders', 'https://stripe.com/atlas/guides/equity']],
+      fields: [
+          ['entity', 'The legal entity', 'What kind, where it is registered, or when you plan to form it.'],
+          ['split', 'Founder split and vesting', 'Who holds what, and the vesting terms.'],
+          ['ownership', 'Who owns what was built', 'Who has built things for the company, and whether each has assigned the work to it.'],
+          ['records', 'Ownership table and records', 'Where the ownership table and signed documents are kept.']
+      ] },
+    { n: 11, phase: 'Grow', title: 'Go to market and grow',
+      point: 'Once the product keeps its users, find the one channel that brings them in repeatably. Most companies need only one strong channel, and most do not test enough to find it.',
+      steps: [
+          'Split your time: about half on product and half on getting customers.',
+          'Write one plausible idea for each possible channel and dismiss none yet. Then pick about three and run small, cheap tests side by side. Put nearly all effort into the one that works until it stops working.',
+          'For each test, measure three things: what a customer costs through this channel, how many customers it can supply, and whether they are the right customers.',
+          'Know which engine drives your growth and focus on one: keeping more customers than you lose, each customer bringing more than one other, or a customer being worth more than they cost.',
+          'Favour channels that are free or that strengthen as you grow, such as word of mouth. Paid channels get more expensive as competitors bid on them.',
+          'Write down the sales process that worked for the first customers so someone else can repeat it.',
+          'When a channel stops working, run the tests again.'
+      ],
+      done: ['One channel brings customers at a cost you can afford, month after month.', 'Someone other than a founder can run it.'],
+      avoid: ['Scaling how you win customers before stage 8 is done.', 'Spreading effort thinly across many channels.', 'Only trying the channels you already know.'],
+      note: 'The channels: blogs, publicity, unconventional PR, search ads, search optimisation, social and display ads, offline ads, content, email, viral, free tools, business development, sales, affiliates, existing platforms, trade shows, offline events, speaking, and community.',
+      src: [['The Bullseye Framework', 'https://medium.com/@yegg/the-bullseye-framework-for-getting-traction-ef49d05bfd7e'], ['Traction, book notes', 'https://mtlynch.io/book-reports/traction/']],
+      fields: [
+          ['tests', 'Channels you tested', 'Which channels, and the small test you ran on each.'],
+          ['results', 'What each test showed', 'Cost per customer, how many customers it can supply, and whether they were the right ones.'],
+          ['channel', 'Your main channel', 'The one you are putting your effort into, and why.'],
+          ['process', 'The repeatable process', 'The steps that win a customer, written so someone else can follow them.']
+      ] },
+    { n: 12, phase: 'Grow', title: 'Raise money, if and when it is needed',
+      point: 'Raising money is a tool for going faster on something that already works, not a goal. Not every company needs outside money. Rules on who may invest and how offers can be made vary by country; check them before taking money.',
+      steps: [
+          'Decide whether you need to raise at all. If you reach profitability on your own, you can choose.',
+          'Raise when you understand the customer, have a product that fits their need, and can show some adoption.',
+          'Work out how much: the amount that gets you to the next milestone an investor would fund, usually 12 to 18 months away.',
+          'Watch how much of the company you give up. Around 10% is excellent, up to 20% is typical, and staying under 25% is the usual advice.',
+          'Prepare a one-page summary and a short deck: purpose, problem, solution, why now, market, competition, business model, team, financials, vision.',
+          'Keep your documents ready: formation papers, ownership table, assignments, numbers, and key contracts.',
+          'Get warm introductions and book many meetings close together. The goal of a first meeting is the next meeting.',
+          'Use standard documents where you can. Do not negotiate terms in the room; take them away and get advice.',
+          'When an investor says yes, close quickly.',
+          'Treat the money as held in trust. Spend it only on what improves the company\'s prospects.'
+      ],
+      done: ['You decided whether to raise, and if you did, the money is in the bank and you are back to product and customers.'],
+      avoid: ['Raising before there is evidence, then running out of time.', 'Optimising for valuation. A higher valuation does not improve the odds of success.', 'Inflated market numbers and detailed five-year financials at the earliest stage.', 'Letting fundraising run for months while the product stands still.'],
+      src: [['YC, A Guide to Seed Fundraising', 'https://www.ycombinator.com/blog/how-to-raise-a-seed-round/'], ['Sequoia, Writing a Business Plan', 'https://sequoiacap.com/article/writing-a-business-plan']],
+      fields: [
+          ['need', 'Do you need to raise', 'Whether you can get there without outside money, and why or why not.'],
+          ['amount', 'How much, and for what milestone', 'The amount, what it gets you to, and how long it lasts.'],
+          ['materials', 'Materials', 'The state of your summary, deck and documents.'],
+          ['investors', 'Investors', 'Who you are approaching and how you are being introduced.']
+      ] },
+    { n: 13, phase: 'Grow', title: 'Scale the team and the product',
+      point: 'Scale only after product-market fit, and add people more slowly than feels necessary. Hiring too fast is one of the most common ways a funded startup fails.',
+      steps: [
+          'Do each job yourself before hiring for it. You cannot judge candidates for a role you do not understand.',
+          'Hire only when growth requires it. A large team is usually the result of growth, not the cause.',
+          'Look in your own network first, and approach people who are not looking.',
+          'Before making an offer, have the person do a day or two of real, paid work with you.',
+          'Check references, and ask for specifics on what the candidate personally did.',
+          'Be generous with equity for early hires and put them on the same vesting terms as founders.',
+          'When a hire is not working, act quickly.',
+          'After product-market fit, expect founders to spend a third to half of their time on hiring.',
+          'Add process only where its absence is causing repeated problems.',
+          'Keep founders in direct contact with users however large the company gets.'
+      ],
+      done: ['The company can deliver, sell and support the product without a founder in every step.'],
+      avoid: ['Hiring to fix slow growth. Slow growth usually means the product is not appealing enough.', 'Hiring because investors expect it.', 'Founders handing off customer contact entirely.'],
+      src: [['Sam Altman, How to Hire', 'https://blog.samaltman.com/how-to-hire'], ['Paul Graham, Default Alive or Default Dead?', 'https://paulgraham.com/aord.html']],
+      fields: [
+          ['roles', 'The next roles', 'Which jobs you have done yourself and now need someone for, and why now.'],
+          ['process', 'What needs writing down', 'Recurring work that depends on one person today.'],
+          ['contact', 'Staying close to users', 'How founders will keep talking to users as the company grows.']
+      ] }
+];
+const PDG_CAP = 4000;                      // characters kept per answer
+const PDG = { books: [], book: null, stage: 1, dirty: false, preview: null, view: 'guide', loaded: false, saving: false };
+
+const pdgKey = (n, k) => 's' + n + '_' + k;
+const pdgEl = id => document.getElementById(id);
+function pdgBookId(companyId) { return companyId + '_' + nqvMe(); }
+function pdgStagesDone(done) { return NQV_GUIDE.filter(s => done && done['s' + s.n] === true).length; }
+function pdgDate(t) { const s = nqvSecs(t); return s ? new Date(s * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : ''; }
+function pdgDraftKey(b) { return 'nqvPdgDraft:' + (b.id || 'new:' + ((b.isNew && b.isNew.name) || '')); }
+
+// ── opening and closing ─────────────────────────────────────────────────
+async function pdgOpen() {
+    const m = pdgEl('pdg-modal');
+    if (!m) return;
+    m.classList.remove('hidden');
+    PDG.preview = null; PDG.view = 'guide';
+    pdgRender();
+    if (nqvMe() && !PDG.loaded) { await pdgLoadBooks(); pdgRender(); }
+}
+async function pdgClose(force) {
+    if (!force && PDG.dirty && !(await nqConfirm('Close without saving?\n\nYour changes to this workbook have not been saved as a version. They are kept on this device as a draft and will be here when you come back.'))) return;
+    const m = pdgEl('pdg-modal');
+    if (m) m.classList.add('hidden');
+}
+document.addEventListener('keydown', e => {
+    const m = pdgEl('pdg-modal');
+    if (e.key === 'Escape' && m && !m.classList.contains('hidden')) pdgClose();
+});
+
+/// The member's workbooks, newest first.
+async function pdgLoadBooks() {
+    const me = nqvMe();
+    if (!me) { PDG.books = []; return; }
+    try {
+        const snap = await db.collection('guides').where('ownerUid', '==', me).get();
+        const books = [];
+        snap.forEach(d => { const g = d.data(); books.push({ id: d.id, companyId: g.companyId, companyName: g.companyName || 'Untitled', answers: g.answers || {}, done: g.done || {}, version: g.version || 0, updatedAt: g.updatedAt || null }); });
+        PDG.books = books.sort((a, b) => nqvSecs(b.updatedAt) - nqvSecs(a.updatedAt));
+        PDG.loaded = true;
+    } catch (e) { PDG.books = []; }
+}
+
+// ── drafts: what was typed since the last saved version, kept on this device ──
+function pdgDraftWrite() {
+    const b = PDG.book;
+    if (!b) return;
+    try { localStorage.setItem(pdgDraftKey(b), JSON.stringify({ base: b.version || 0, answers: b.answers, done: b.done, at: Date.now() })); } catch (e) { /* storage is a convenience only */ }
+}
+function pdgDraftClear(b) { try { localStorage.removeItem(pdgDraftKey(b)); } catch (e) { /* nothing to clear */ } }
+function pdgDraftRead(b) {
+    try {
+        const d = JSON.parse(localStorage.getItem(pdgDraftKey(b)) || 'null');
+        return d && d.base === (b.version || 0) && d.answers && typeof d.answers === 'object' ? d : null;
+    } catch (e) { return null; }
+}
+
+// ── drawing ─────────────────────────────────────────────────────────────
+function pdgRender() {
+    const box = pdgEl('pdg-body');
+    if (!box) return;
+    if (PDG.view === 'start') { box.innerHTML = pdgStartHtml(); pdgStartFill(); return; }
+    if (PDG.view === 'history') { box.innerHTML = '<p class="text-sm text-zinc-400">Loading versions…</p>'; pdgHistoryDraw(); return; }
+    box.innerHTML = pdgTopHtml() + `<div class="md:flex md:gap-6 mt-5">${pdgNavHtml()}<div id="pdg-stage" class="flex-1 min-w-0">${pdgStageHtml()}</div></div>`;
+}
+
+/// The bar above the stages: which workbook is open, and what can be done with it.
+function pdgTopHtml() {
+    const b = PDG.book, me = nqvMe();
+    const opts = [`<option value="">Just reading the guide</option>`]
+        .concat(PDG.books.map(x => `<option value="${ecoEsc(x.id)}" ${b && b.id === x.id ? 'selected' : ''}>${ecoEsc(x.companyName)} (${pdgStagesDone(x.done)} of ${NQV_GUIDE.length} stages)</option>`))
+        .concat(b && !b.id ? [`<option value="__unsaved" selected>${ecoEsc(b.companyName)} (not saved yet)</option>`] : [])
+        .concat([`<option value="__new">Start a workbook for a product…</option>`]).join('');
+    let bar = '';
+    if (PDG.preview) {
+        bar = `<div class="mt-4 p-4 rounded-2xl bg-amber-400/10 border border-amber-400/30 flex flex-wrap items-center gap-3">
+            <p class="text-sm text-amber-200 flex-1 min-w-0">You are looking at version ${PDG.preview.version}${PDG.preview.savedAt ? ', saved ' + ecoEsc(pdgDate(PDG.preview.savedAt)) : ''}. It cannot be edited.</p>
+            <button onclick="pdgRestore(${PDG.preview.version})" class="px-4 py-2 bg-white text-black rounded-xl text-sm font-semibold">Restore this version</button>
+            <button onclick="pdgPreviewEnd()" class="px-4 py-2 border border-zinc-600 rounded-xl text-sm">Back to current</button>
+        </div>`;
+    } else if (b) {
+        const state = PDG.dirty ? '<span class="text-amber-300">Unsaved changes</span>' : b.version ? `Version ${b.version}${b.updatedAt ? ', saved ' + ecoEsc(pdgDate(b.updatedAt)) : ''}` : 'Not saved yet';
+        bar = `<div class="mt-4 p-4 rounded-2xl bg-zinc-800/50">
+            <div class="flex flex-wrap items-center gap-3">
+                <p class="text-sm flex-1 min-w-0"><span class="font-semibold break-words">${ecoEsc(b.companyName)}</span> <span id="pdg-state" class="text-zinc-400 text-xs ml-1">${state}</span></p>
+                <p class="text-xs text-zinc-400">${pdgStagesDone(b.done)} of ${NQV_GUIDE.length} stages complete</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 mt-3">
+                <input id="pdg-note" maxlength="140" aria-label="A note for this version" placeholder="Note for this version (optional)" class="w-full md:w-auto md:flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-sm outline-none">
+                <button id="pdg-save" onclick="pdgSave()" class="px-4 py-2 bg-white text-black rounded-xl text-sm font-semibold hover:bg-cyan-400 transition-colors">Save version</button>
+                <button onclick="pdgHistory()" class="px-4 py-2 border border-zinc-600 rounded-xl text-sm hover:bg-zinc-800 disabled:opacity-50" ${b.version ? '' : 'disabled'}>Version history</button>
+                <button onclick="pdgRoadmap()" class="px-4 py-2 border border-cyan-400 text-cyan-300 rounded-xl text-sm hover:bg-cyan-400/10">Build my Studio plan from this</button>
+            </div>
+            ${b.version ? '' : '<p class="text-xs text-zinc-400 mt-3">' + (b.companyId ? 'Saving keeps this workbook with the project.' : 'The first save creates this as a new, unverified project in your Studio and keeps the workbook with it.') + '</p>'}
+        </div>`;
+    } else {
+        bar = `<p class="text-sm text-zinc-400 mt-4">${me ? 'Read it through, or choose a product above to fill it in as you go. Every save is kept as a version.' : 'Sign in to fill this in for your own product and save your progress.'}</p>`;
+    }
+    return `<div class="flex flex-wrap items-center gap-3">
+        <label for="pdg-pick" class="text-xs text-zinc-400">Workbook</label>
+        <select id="pdg-pick" onchange="pdgPick(this.value)" class="flex-1 min-w-0 bg-zinc-900 border border-zinc-700 rounded-xl px-4 py-2.5 text-sm outline-none">${opts}</select>
+    </div>${bar}`;
+}
+
+/// The list of stages: a column beside the stage on a wide screen, a menu on a phone.
+function pdgNavHtml() {
+    const src = PDG.preview || PDG.book;
+    const done = n => !!(src && src.done && src.done['s' + n]);
+    let phase = '';
+    const rows = NQV_GUIDE.map(s => {
+        const head = s.phase !== phase ? `<p class="text-[11px] uppercase tracking-wider text-zinc-500 mt-3 mb-1 px-3">${phase = s.phase}</p>` : '';
+        return head + `<button onclick="pdgGo(${s.n})" aria-current="${s.n === PDG.stage ? 'step' : 'false'}" class="w-full text-left px-3 py-2 rounded-xl text-sm flex gap-2 items-start ${s.n === PDG.stage ? 'bg-zinc-800 text-white' : 'text-zinc-300 hover:bg-zinc-800/50'}">
+            <span class="w-5 flex-shrink-0 ${done(s.n) ? 'text-emerald-400' : 'text-zinc-500'}">${done(s.n) ? '<i class="fa-solid fa-circle-check" aria-hidden="true"></i><span class="sr-only">Complete: </span>' : s.n}</span><span class="min-w-0 break-words">${ecoEsc(s.title)}</span></button>`;
+    }).join('');
+    const menu = NQV_GUIDE.map(s => `<option value="${s.n}" ${s.n === PDG.stage ? 'selected' : ''}>${s.n}. ${ecoEsc(s.title)}${done(s.n) ? ' (complete)' : ''}</option>`).join('');
+    return `<nav aria-label="Stages" class="hidden md:block w-64 flex-shrink-0">${rows}</nav>
+        <select aria-label="Stage" onchange="pdgGo(Number(this.value))" class="md:hidden w-full bg-zinc-900 border border-zinc-700 rounded-xl px-4 py-2.5 text-sm outline-none mb-4">${menu}</select>`;
+}
+
+/// One stage: its guidance and, when a workbook is open, the founder's answers.
+function pdgStageHtml() {
+    const s = NQV_GUIDE.find(x => x.n === PDG.stage) || NQV_GUIDE[0];
+    const src = PDG.preview || PDG.book, locked = !!PDG.preview;
+    const li = arr => arr.map(x => `<li>${ecoEsc(x)}</li>`).join('');
+    const guidance = `
+        <p class="text-xs uppercase tracking-wider text-zinc-400 mt-5 mb-2">What to do</p>
+        <ol class="list-decimal pl-5 space-y-2 text-sm text-zinc-200">${li(s.steps)}</ol>
+        ${s.note ? `<p class="text-sm text-zinc-400 mt-3">${ecoEsc(s.note)}</p>` : ''}
+        <p class="text-xs uppercase tracking-wider text-zinc-400 mt-5 mb-2">You are done when</p>
+        <ul class="list-disc pl-5 space-y-1 text-sm text-zinc-200">${li(s.done)}</ul>
+        <p class="text-xs uppercase tracking-wider text-zinc-400 mt-5 mb-2">Common mistakes</p>
+        <ul class="list-disc pl-5 space-y-1 text-sm text-zinc-200">${li(s.avoid)}</ul>
+        <p class="text-xs text-zinc-400 mt-5">Sources: ${s.src.map(([label, url]) => `<a href="${ecoEsc(url)}" target="_blank" rel="noopener noreferrer" class="underline hover:text-white">${ecoEsc(label)}</a>`).join(' · ')}</p>`;
+    const answers = !src ? '' : `
+        <div class="mt-8 pt-6 border-t border-zinc-800">
+            <h4 class="text-lg font-semibold mb-1">Your answers</h4>
+            <p class="text-xs text-zinc-400 mb-4">Only you can see these. Leave a box empty until you have something real to put in it.</p>
+            ${s.fields.map(([k, q, hint]) => `<label class="block mb-4"><span class="block text-sm font-medium mb-1">${ecoEsc(q)}</span>
+                <textarea data-pdg="${pdgKey(s.n, k)}" oninput="pdgInput(this)" rows="3" maxlength="${PDG_CAP}" placeholder="${ecoEsc(hint)}" ${locked ? 'readonly' : ''}
+                    class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm outline-none">${ecoEsc((src.answers || {})[pdgKey(s.n, k)] || '')}</textarea></label>`).join('')}
+            <label class="flex items-center gap-2 text-sm cursor-pointer"><input type="checkbox" class="w-4 h-4 accent-cyan-400" onchange="pdgDone(${s.n}, this.checked)" ${src.done && src.done['s' + s.n] ? 'checked' : ''} ${locked ? 'disabled' : ''}> This stage is complete</label>
+        </div>`;
+    const prev = s.n > 1 ? `<button onclick="pdgGo(${s.n - 1})" class="px-4 py-2 border border-zinc-700 rounded-xl text-sm hover:bg-zinc-800">Previous stage</button>` : '<span></span>';
+    const next = s.n < NQV_GUIDE.length ? `<button onclick="pdgGo(${s.n + 1})" class="px-4 py-2 border border-zinc-700 rounded-xl text-sm hover:bg-zinc-800">Next stage</button>` : '<span></span>';
+    return `<p class="text-xs text-cyan-400 font-semibold">${ecoEsc(s.phase)} · Stage ${s.n} of ${NQV_GUIDE.length}</p>
+        <h3 class="text-2xl font-bold mt-1 mb-2">${ecoEsc(s.title)}</h3>
+        <p class="text-zinc-300">${ecoEsc(s.point)}</p>
+        ${guidance}${answers}
+        <div class="flex justify-between mt-8">${prev}${next}</div>`;
+}
+
+function pdgGo(n) {
+    PDG.stage = Math.min(NQV_GUIDE.length, Math.max(1, Number(n) || 1));
+    pdgRender();
+    const body = pdgEl('pdg-scroll');
+    if (body) body.scrollTop = 0;
+}
+
+// ── editing ─────────────────────────────────────────────────────────────
+function pdgTouched() {
+    PDG.dirty = true;
+    const st = pdgEl('pdg-state');
+    if (st) st.innerHTML = '<span class="text-amber-300">Unsaved changes</span>';
+    pdgDraftWrite();
+}
+function pdgInput(el) {
+    const b = PDG.book;
+    if (!b || PDG.preview) return;
+    const v = String(el.value || '').slice(0, PDG_CAP);
+    if (v.trim()) b.answers[el.dataset.pdg] = v; else delete b.answers[el.dataset.pdg];
+    pdgTouched();
+}
+function pdgDone(n, on) {
+    const b = PDG.book;
+    if (!b || PDG.preview) return;
+    if (on) b.done['s' + n] = true; else delete b.done['s' + n];
+    pdgTouched();
+    pdgRender();
+}
+
+/// Choosing from the workbook menu.
+async function pdgPick(v) {
+    if (v === '__unsaved') return;
+    if (PDG.dirty && !(await nqConfirm('Leave this workbook?\n\nYour unsaved changes are kept on this device as a draft, but they are not a saved version yet.'))) { pdgRender(); return; }
+    PDG.preview = null;
+    if (v === '__new') {
+        if (!nqvMe()) { pdgClose(true); showAuthModal(); return; }
+        PDG.view = 'start'; pdgRender(); return;
+    }
+    PDG.dirty = false;
+    const found = PDG.books.find(x => x.id === v);
+    PDG.book = found ? { id: found.id, companyId: found.companyId, companyName: found.companyName, answers: Object.assign({}, found.answers), done: Object.assign({}, found.done), version: found.version, updatedAt: found.updatedAt } : null;
+    if (PDG.book) pdgDraftApply();
+    PDG.view = 'guide'; pdgRender();
+}
+/// Put back anything typed since the last saved version.
+function pdgDraftApply() {
+    const d = pdgDraftRead(PDG.book);
+    if (!d) return;
+    const same = JSON.stringify(d.answers) === JSON.stringify(PDG.book.answers) && JSON.stringify(d.done || {}) === JSON.stringify(PDG.book.done);
+    if (same) return;
+    PDG.book.answers = d.answers; PDG.book.done = d.done || {}; PDG.dirty = true;
+}
+
+// ── starting a workbook ─────────────────────────────────────────────────
+function pdgStartHtml() {
+    return `<h3 class="text-2xl font-bold mb-1">Start a workbook</h3>
+        <p class="text-sm text-zinc-400 mb-6">A workbook is your own copy of the guide for one product. You can keep one for each product you are working on.</p>
+        <p class="text-sm font-medium mb-2">Which product is it for?</p>
+        <select id="pdg-start-company" onchange="pdgStartToggle()" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm outline-none mb-4"><option value="">A new product</option></select>
+        <div id="pdg-start-new">
+            <input id="pdg-start-name" maxlength="80" aria-label="Product name" placeholder="Product or company name" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm outline-none mb-3">
+            <select id="pdg-start-category" aria-label="Category" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm outline-none mb-3"></select>
+            <textarea id="pdg-start-desc" rows="2" maxlength="400" aria-label="What it is, in a sentence or two" placeholder="What it is, in a sentence or two. You can change this later." class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm outline-none mb-2"></textarea>
+            <p class="text-xs text-zinc-400 mb-4">Nothing is created yet. The first time you save, this becomes a new, unverified project in your Studio and the workbook is kept with it.</p>
+        </div>
+        <p id="pdg-start-error" class="hidden text-sm text-red-300 mb-3"></p>
+        <div class="flex gap-3">
+            <button onclick="PDG.view='guide';pdgRender()" class="flex-1 py-3 border border-zinc-700 rounded-2xl text-sm font-medium">Cancel</button>
+            <button onclick="pdgStartSubmit()" class="flex-1 py-3 bg-white text-black rounded-2xl text-sm font-semibold hover:bg-cyan-400 transition-colors">Start</button>
+        </div>`;
+}
+/// Fill the two menus: the member's own projects that have no workbook yet, and the categories.
+async function pdgStartFill() {
+    const cat = pdgEl('pdg-start-category'), from = document.getElementById('new-project-category');
+    if (cat) cat.innerHTML = from ? from.innerHTML : '<option value="Other">Other</option>';
+    const sel = pdgEl('pdg-start-company');
+    if (!sel) return;
+    try {
+        const have = new Set(PDG.books.map(b => b.companyId));
+        const mine = (await myCompanies()).filter(c => c.mine && c.isActive !== false && !have.has(c.id));
+        if (pdgEl('pdg-start-company') !== sel) return;
+        sel.innerHTML = '<option value="">A new product</option>' + mine.map(c => `<option value="${ecoEsc(c.id)}">${ecoEsc(c.name || 'Untitled')}</option>`).join('');
+        PDG.startNames = Object.fromEntries(mine.map(c => [c.id, c.name || 'Untitled']));
+    } catch (e) { /* the menu keeps its one choice */ }
+}
+function pdgStartToggle() {
+    const box = pdgEl('pdg-start-new'), sel = pdgEl('pdg-start-company');
+    if (box && sel) box.classList.toggle('hidden', !!sel.value);
+}
+function pdgStartSubmit() {
+    const err = msg => { const e = pdgEl('pdg-start-error'); if (e) { e.textContent = msg; e.classList.remove('hidden'); } };
+    const companyId = pdgEl('pdg-start-company').value;
+    let book;
+    if (companyId) {
+        book = { id: null, companyId, companyName: (PDG.startNames || {})[companyId] || 'Untitled', isNew: null, answers: {}, done: {}, version: 0, updatedAt: null };
+    } else {
+        const name = pdgEl('pdg-start-name').value.trim(), category = pdgEl('pdg-start-category').value, description = pdgEl('pdg-start-desc').value.trim();
+        if (!name) return err('Give the product a name.');
+        if (!category) return err('Choose a category.');
+        if (description.length < 10) return err('Say what it is in a sentence or two.');
+        book = { id: null, companyId: null, companyName: name, isNew: { name, category, description }, answers: {}, done: {}, version: 0, updatedAt: null };
+    }
+    PDG.book = book; PDG.dirty = false; PDG.preview = null; PDG.stage = 1; PDG.view = 'guide';
+    pdgDraftApply();
+    pdgRender();
+}
+
+// ── saving: every save is a new version, and none is ever overwritten ───
+async function pdgSave(note) {
+    const b = PDG.book, me = nqvMe();
+    if (!b || !me || PDG.saving || PDG.preview) return false;
+    PDG.saving = true;
+    const btn = pdgEl('pdg-save'), noteEl = pdgEl('pdg-note');
+    const text = String(note || (noteEl && noteEl.value) || '').trim().slice(0, 140);
+    if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
+    const draftKeyBefore = pdgDraftKey(b);
+    try {
+        let created = false;
+        if (!b.companyId) {
+            const ref = await db.collection('companies').add({
+                ownerUid: me, ownerUsername: currentUser.username || '', name: b.isNew.name, category: b.isNew.category, description: b.isNew.description,
+                entityType: null, verificationStatus: 'unverified', equityUnlocked: false, status: 'active', fromGuide: true,
+                createdAt: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            b.companyId = ref.id; b.isNew = null; created = true;
+        }
+        const id = pdgBookId(b.companyId), gref = db.collection('guides').doc(id);
+        const write = async version => {
+            const ts = firebase.firestore.FieldValue.serverTimestamp(), stagesDone = pdgStagesDone(b.done);
+            const answers = Object.assign({}, b.answers), done = Object.assign({}, b.done);     // each record gets its own copy
+            const batch = db.batch();
+            const head = { ownerUid: me, companyId: b.companyId, companyName: b.companyName, answers, done, version, stagesDone, updatedAt: ts };
+            if (version === 1) head.createdAt = ts;
+            batch.set(gref, head, { merge: version !== 1 });
+            batch.set(gref.collection('versions').doc('v' + String(version).padStart(5, '0')), { ownerUid: me, companyId: b.companyId, version, answers: Object.assign({}, answers), done: Object.assign({}, done), stagesDone, note: text, savedAt: ts });
+            await batch.commit();
+            return version;
+        };
+        let version;
+        try { version = await write((b.version || 0) + 1); }
+        catch (e) {
+            // Saved from another device since this copy was opened: a version is
+            // never overwritten, so take the next free number and keep both.
+            const now = await gref.get();
+            const latest = now.exists ? (now.data().version || 0) : 0;
+            if (latest < (b.version || 0) + 1) throw e;
+            version = await write(latest + 1);
+        }
+        try { localStorage.removeItem(draftKeyBefore); } catch (e) { /* nothing to clear */ }
+        b.id = id; b.version = version; b.updatedAt = new Date(); PDG.dirty = false;
+        pdgDraftClear(b);
+        const copy = { id, companyId: b.companyId, companyName: b.companyName, answers: Object.assign({}, b.answers), done: Object.assign({}, b.done), version, updatedAt: b.updatedAt };
+        PDG.books = [copy].concat(PDG.books.filter(x => x.id !== id));
+        pdgRender();
+        const st = pdgEl('pdg-state');
+        if (st) st.textContent = `Saved as version ${version}` + (created ? '. A new project was created in your Studio.' : '');
+        if (created && typeof loadStudioProjectList === 'function') loadStudioProjectList();
+        return true;
+    } catch (e) {
+        if (btn) { btn.disabled = false; btn.textContent = 'Save version'; }
+        alert('Could not save the workbook: ' + (e && e.message ? e.message : e) + '\n\nWhat you typed is still here and is kept on this device.');
+        return false;
+    } finally { PDG.saving = false; }
+}
+
+// ── version history ─────────────────────────────────────────────────────
+async function pdgHistory() {
+    if (!PDG.book || !PDG.book.id) return;
+    PDG.view = 'history'; pdgRender();
+}
+async function pdgHistoryDraw() {
+    const box = pdgEl('pdg-body'), b = PDG.book, me = nqvMe();
+    if (!box || !b || !b.id) return;
+    let rows = [];
+    try {
+        const snap = await db.collection('guides').doc(b.id).collection('versions').where('ownerUid', '==', me).get();
+        snap.forEach(d => rows.push(d.data()));
+    } catch (e) { box.innerHTML = `<p class="text-sm text-red-300">Could not load the versions: ${ecoEsc(e.message)}</p><button onclick="PDG.view='guide';pdgRender()" class="mt-4 px-4 py-2 border border-zinc-700 rounded-xl text-sm">Back</button>`; return; }
+    if (PDG.view !== 'history') return;
+    rows.sort((x, y) => y.version - x.version);
+    PDG.versions = rows;
+    box.innerHTML = `<div class="flex items-center justify-between gap-3 mb-1"><h3 class="text-2xl font-bold">Version history</h3>
+            <button onclick="PDG.view='guide';pdgRender()" class="px-4 py-2 border border-zinc-700 rounded-xl text-sm hover:bg-zinc-800">Back to the workbook</button></div>
+        <p class="text-sm text-zinc-400 mb-5">${ecoEsc(b.companyName)}. Every save is kept. Restoring an old version saves it again as the newest one, so nothing is lost.</p>
+        <ul class="space-y-2">${rows.map(v => `<li class="bg-zinc-800/50 rounded-2xl p-4 flex flex-wrap items-center gap-3">
+            <div class="flex-1 min-w-0"><p class="text-sm font-semibold">Version ${v.version}${v.version === b.version ? ' <span class="text-xs font-normal text-emerald-400">current</span>' : ''}</p>
+                <p class="text-xs text-zinc-400">${ecoEsc(pdgDate(v.savedAt))} · ${v.stagesDone || 0} of ${NQV_GUIDE.length} stages complete</p>
+                ${v.note ? `<p class="text-sm text-zinc-300 mt-1 break-words">${ecoEsc(v.note)}</p>` : ''}</div>
+            <button onclick="pdgPreview(${v.version})" class="px-3 py-2 border border-zinc-600 rounded-xl text-xs hover:bg-zinc-800">View</button>
+            ${v.version === b.version ? '' : `<button onclick="pdgRestore(${v.version})" class="px-3 py-2 border border-zinc-600 rounded-xl text-xs hover:bg-zinc-800">Restore</button>`}
+        </li>`).join('') || '<li class="text-sm text-zinc-400">No versions yet.</li>'}</ul>`;
+}
+function pdgPreview(version) {
+    const v = (PDG.versions || []).find(x => x.version === version);
+    if (!v) return;
+    PDG.preview = { version: v.version, answers: v.answers || {}, done: v.done || {}, savedAt: v.savedAt };
+    PDG.view = 'guide'; pdgRender();
+}
+function pdgPreviewEnd() { PDG.preview = null; pdgRender(); }
+async function pdgRestore(version) {
+    const v = (PDG.versions || []).find(x => x.version === version), b = PDG.book;
+    if (!v || !b) return;
+    if (!(await nqConfirm(`Restore version ${version}?\n\nIt is saved again as the newest version. The version you have now stays in the history${PDG.dirty ? ', but your unsaved changes will be replaced' : ''}.`))) return;
+    b.answers = Object.assign({}, v.answers || {}); b.done = Object.assign({}, v.done || {});
+    PDG.preview = null; PDG.view = 'guide'; PDG.dirty = true;
+    pdgRender();
+    await pdgSave('Restored from version ' + version);
+}
+
+// ── from the workbook to the Studio plan ────────────────────────────────
+/// The answers written out as text, stage by stage. `only` limits it to some keys.
+function pdgText(book, keys, cap, each) {
+    const out = [];
+    NQV_GUIDE.forEach(s => s.fields.forEach(([k, q]) => {
+        const key = pdgKey(s.n, k), v = String((book.answers || {})[key] || '').trim();
+        if (!v || (keys && !keys.includes(key))) return;
+        out.push(`${q}: ${v.slice(0, each || 700)}`);
+    }));
+    return out.join('\n\n').slice(0, cap);
+}
+const PDG_BUILD_KEYS = ['s1_problem', 's1_who', 's4_value', 's4_solution', 's4_better', 's6_scope', 's6_cut', 's6_timebox', 's6_builders'];
+/// What the plan generator is told about a product's workbook: which stages
+/// are finished, which are not, and the founder's notes on everything that is
+/// not already in the description they see.
+async function planGuideExtra(companyId) {
+    try {
+        const me = nqvMe();
+        if (!me || !companyId) return {};
+        let book = PDG.books.find(b => b.companyId === companyId);
+        if (!book) {
+            const d = await db.collection('guides').doc(pdgBookId(companyId)).get();
+            if (!d.exists) return {};
+            book = d.data();
+        }
+        const done = NQV_GUIDE.filter(s => book.done && book.done['s' + s.n]).map(s => s.n);
+        const rest = NQV_GUIDE.flatMap(s => s.fields.map(([k]) => pdgKey(s.n, k))).filter(k => !PDG_BUILD_KEYS.includes(k));
+        return { guideDone: done, guideOpen: NQV_GUIDE.map(s => s.n).filter(n => !done.includes(n)), guideBrief: pdgText(book, rest, 5000, 500) };
+    } catch (e) { return {}; }
+}
+/// Open the plan form for this product, with the description written from the workbook.
+async function pdgRoadmap() {
+    const b = PDG.book;
+    if (!b || PDG.preview) return;
+    if (!b.id || PDG.dirty) {
+        if (!(await nqConfirm('Save the workbook first?\n\nThe plan is built from the saved version, so your latest answers need saving before it can use them.'))) return;
+        if (!(await pdgSave())) return;
+    }
+    const description = pdgText(b, PDG_BUILD_KEYS, 6000, 900);
+    await pdgClose(true);
+    if (typeof showStudio === 'function' && pdgEl('studio-page') && pdgEl('studio-page').classList.contains('hidden')) showStudio();
+    selectedFlowmapProjectId = b.companyId;
+    pdgEl('new-flowmap-modal').classList.remove('hidden');
+    pdgEl('flowmap-step-1').classList.add('hidden');
+    pdgEl('flowmap-step-2').classList.remove('hidden');
+    pdgEl('flowmap-modal-status').classList.add('hidden');
+    pdgEl('flowmap-stack').value = '';
+    pdgEl('flowmap-description').value = description;
+    pdgEl('flowmap-selected-label').textContent = `Plan for ${b.companyName}, built from your workbook. Check the description, then choose how to start.`;
+}
+
 async function myCompaniesSnap() {
     const docs = (await myCompanies()).map(c => ({ id: c.id, data: () => c }));
     return { empty: !docs.length, size: docs.length, docs, forEach: f => docs.forEach(f) };
@@ -22690,6 +23384,7 @@ function planNodeFields(node) {
     return {
         phase: String(node.phase || '').slice(0, 60), priority: ['critical', 'high', 'normal'].includes(node.priority) ? node.priority : 'normal',
         deliverables: arr(node.deliverables, 6), acceptanceCriteria: arr(node.acceptanceCriteria, 7), steps: arr(node.steps, 9), skills: arr(node.skills, 6),
+        guideStage: Number(node.guideStage) >= 1 && Number(node.guideStage) <= 13 ? Math.round(Number(node.guideStage)) : null,
         budgetLowUSD: Number(node.budgetLowUSD) > 0 ? Number(node.budgetLowUSD) : null, budgetHighUSD: Number(node.budgetHighUSD) > 0 ? Number(node.budgetHighUSD) : null
     };
 }
@@ -22785,6 +23480,7 @@ function showFlowNodeModal(node) {
                 ${fact('Stage', `<span style="color:${stage.css}">${stage.label}</span>`)}
                 ${fact('Category', ecoEsc(node.nodeCategory || node.category || 'General'))}
                 ${fact('Phase', ecoEsc(node.phase || ''))}
+                ${fact('Guide stage', node.guideStage && NQV_GUIDE[node.guideStage - 1] ? node.guideStage + '. ' + ecoEsc(NQV_GUIDE[node.guideStage - 1].title) : '')}
                 ${fact('Estimate', node.estimatedHours ? ecoEsc(node.estimatedHours) + ' hours' : '')}
                 ${fact('Priority', priority)}
                 ${fact("Claude's price estimate", budget ? `${budget} <span class="text-xs text-zinc-400 font-normal">to hire out</span>` : '')}
@@ -24183,6 +24879,9 @@ async function showsAdminRemove(postId) {
     <div class="mb-8">
         <h1 class="text-3xl md:text-5xl font-bold tracking-tighter mb-2">Studio</h1>
         <p class="text-zinc-400">Plan a project, build it, post parts for bids and track each one to done, all on one board. Your live companies are below, and the same project opens in the NQVerse.</p>
+        <button onclick="pdgOpen()" class="mt-4 px-5 py-3 border border-cyan-400 text-cyan-300 rounded-2xl text-sm font-medium hover:bg-cyan-400/10 inline-flex items-center gap-2">
+            <i class="fa-solid fa-book-open" aria-hidden="true"></i> Product development guide
+        </button>
     </div>
 
     <!-- ===== PLAN TAB ===== -->
@@ -24278,6 +24977,20 @@ async function showsAdminRemove(postId) {
             </button>
         </div>
         <div id="grow-companies" class="grid grid-cols-1 md:grid-cols-2 gap-6"></div>
+    </div>
+</div>
+
+<!-- PRODUCT DEVELOPMENT GUIDE -->
+<div id="pdg-modal" class="hidden fixed inset-0 bg-black/95 flex items-start justify-center z-[99990] overflow-hidden" onclick="if (event.target === this) pdgClose()">
+    <div role="dialog" aria-modal="true" aria-labelledby="pdg-title" class="bg-zinc-900 w-full max-w-5xl mx-2 md:mx-4 my-3 md:my-6 rounded-3xl flex flex-col max-h-[calc(100vh-1.5rem)] md:max-h-[calc(100vh-3rem)]">
+        <div class="flex justify-between items-start gap-4 p-6 pb-4 border-b border-zinc-800">
+            <div>
+                <h2 id="pdg-title" class="text-2xl font-bold">Product development guide</h2>
+                <p class="text-sm text-zinc-400 mt-1">The thirteen stages of building a product company, from finding a problem to scaling a team.</p>
+            </div>
+            <button onclick="pdgClose()" aria-label="Close" class="text-3xl leading-none text-zinc-400 hover:text-white">×</button>
+        </div>
+        <div id="pdg-scroll" class="p-6 overflow-y-auto"><div id="pdg-body"></div></div>
     </div>
 </div>
 
