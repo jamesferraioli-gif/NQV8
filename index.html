@@ -15506,8 +15506,8 @@ function renderRewardsHistory(histories, maxMonths) {
     for (const h of visible) {
         const nqv8Amount = parseFloat(ethers.utils.formatUnits(h.nqv8Distributed, 18));
         const usdcAmount = parseFloat(ethers.utils.formatUnits(h.usdcDistributed, 6));
-        const recipients = h.recipientCount.toNumber();
-        const date       = new Date(h.timestamp.toNumber() * 1000).toLocaleDateString();
+        const recipients = Number(h.recipientCount);
+        const date       = new Date(Number(h.timestamp) * 1000).toLocaleDateString();
         const nqv8Bar    = maxNQV8 > 0 ? (nqv8Amount / maxNQV8 * 100).toFixed(1) : 0;
         const usdcBar    = maxUSDC > 0 ? (usdcAmount / maxUSDC * 100).toFixed(1) : 0;
 
