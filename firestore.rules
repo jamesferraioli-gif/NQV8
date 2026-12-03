@@ -45,17 +45,38 @@ service cloud.firestore {
       // Server-side writes use the Admin SDK and bypass these rules.
       allow update: if request.auth != null
         && resource.data.get('disputeFiled', false) != true
+        // While work is under way the terms the builder agreed to are fixed.
+        // The poster can still do everything a bounty in progress needs, but
+        // cannot swap the builder, move the original due date, take back
+        // time already given, or remove work that was submitted. The server's
+        // check before returning reserved equity relies on these.
+        && (
+          resource.data.get('status', '') != 'in-progress' ||
+          (
+            request.resource.data.get('acceptedBidderUid', '') == resource.data.get('acceptedBidderUid', '') &&
+            request.resource.data.get('deadlineTs', 0) == resource.data.get('deadlineTs', 0) &&
+            request.resource.data.get('extendedDeadlineTs', 0) >= resource.data.get('extendedDeadlineTs', 0) &&
+            request.resource.data.get('submissions', []).size() >= resource.data.get('submissions', []).size()
+          )
+        )
         && (
           // Poster / owner may update their own posting
           resource.data.get('ownerUid', '')  == request.auth.uid ||
           resource.data.get('posterUid', '') == request.auth.uid ||
 
-          // Accepted builder may only touch delivery and dispute fields
+          // Accepted builder may only touch delivery and dispute fields, and
+          // may ask for more time. They can write the request (waiting or
+          // withdrawn, in their own name) but never the answer: the new due
+          // date, extendedDeadlineTs, is the poster's alone to write.
           (resource.data.get('acceptedBidderUid', '') == request.auth.uid &&
            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
              'submissions', 'reviews', 'status',
-             'disputeFiled', 'disputeFiledBy', 'disputeFiledAt', 'disputeReason'
-           ])) ||
+             'disputeFiled', 'disputeFiledBy', 'disputeFiledAt', 'disputeReason',
+             'extensionRequest'
+           ]) &&
+           (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['extensionRequest']) ||
+            (request.resource.data.extensionRequest.byUid == request.auth.uid &&
+             request.resource.data.extensionRequest.status in ['pending', 'withdrawn']))) ||
 
           // Anyone signed in may append a bid while bidding is open
           (resource.data.get('bidsOpen', false) == true &&
@@ -254,6 +275,35 @@ service cloud.firestore {
       allow create: if request.auth != null;
     }
 
+    // PRODUCT DEVELOPMENT WORKBOOKS — a founder's private working notes on
+    // one product. The id is the company's id and the owner's uid, so nobody
+    // can take the workbook slot for a company that is not theirs.
+    match /guides/{guideId} {
+      allow read: if request.auth != null && (
+        resource == null ||
+        resource.data.get('ownerUid', '') == request.auth.uid
+      );
+      allow create: if request.auth != null
+        && request.resource.data.ownerUid == request.auth.uid
+        && guideId == request.resource.data.companyId + '_' + request.auth.uid;
+      allow update: if request.auth != null
+        && resource.data.get('ownerUid', '') == request.auth.uid
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.companyId == resource.data.companyId;
+      allow delete: if request.auth != null
+        && resource.data.get('ownerUid', '') == request.auth.uid;
+
+      // Every save is kept. A version is written once and never changed.
+      match /versions/{versionId} {
+        allow read: if request.auth != null
+          && resource.data.get('ownerUid', '') == request.auth.uid;
+        allow create: if request.auth != null
+          && request.resource.data.ownerUid == request.auth.uid
+          && guideId == request.resource.data.companyId + '_' + request.auth.uid;
+        allow update, delete: if false;
+      }
+    }
+
     // DATA ROOM — confidential founder documents.
     // Read: company owner or an approved viewer. Write: company owner only.
     // The null guard matters — the UI reads the room before one is created.
@@ -293,6 +343,12 @@ service cloud.firestore {
     // SUPPORT TICKETS — users read and write their own, admin reads all.
     // The admin branch does not depend on document fields, so the admin's
     // unfiltered status query is satisfiable while a user's is not.
+    // The founder's mailbox. No browser may read or write it, admin included:
+    // it is reached only through /api/mailbox, which checks the caller.
+    match /mailbox/{mailId} {
+      allow read, write: if false;
+    }
+
     match /supportTickets/{ticketId} {
       allow read: if request.auth != null && (
         resource.data.get('uid', '') == request.auth.uid ||
