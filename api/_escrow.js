@@ -14,7 +14,7 @@ import { ethers } from 'ethers';
 export const ESCROW_V3_ADDRESS = '0x19E9E191e5F277053Db4373FAbb8fBdEa8A30761';
 // ▼ Paste the NQVateEscrowV4 address here after deploying it. While this is
 //   all zeros every bounty keeps using V3 and nothing changes.
-export const ESCROW_V4_ADDRESS = '0x0000000000000000000000000000000000000000';
+export const ESCROW_V4_ADDRESS = '0x25e8962f2FD7fd19768352035152cE4e2DbE8e22';
 
 export const ZERO_BYTES32 = '0x' + '0'.repeat(64);
 
