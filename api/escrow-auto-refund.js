@@ -13,6 +13,7 @@ import { credential } from 'firebase-admin';
 import { gasOverrides } from './_gas.js';
 import { settleEngagementBond, bondWalletFor } from './_bonds.js';
 import { notifyAndMail } from './_mail.js';
+import { findEscrow, equityReleaseAllowed } from './_escrow.js';
 
 if (!getApps().length) {
     initializeApp({
@@ -21,20 +22,21 @@ if (!getApps().length) {
 }
 const db = getFirestore();
 
-const ESCROW_CONTRACT_ADDRESS = '0x19E9E191e5F277053Db4373FAbb8fBdEa8A30761';
 const ARBITRUM_RPC            = 'https://arb1.arbitrum.io/rpc';
-
-const ESCROW_ABI = [
-    "function adminRefund(bytes32 escrowId) external",
-    "function projectToEscrow(bytes32 projectKey) external view returns (bytes32)",
-    "function escrows(bytes32 escrowId) external view returns (address poster, address worker, uint128 amount, uint64 deadline, uint64 createdAt, uint64 submittedAt, uint64 autoReleaseAt, uint8 status, bool disputeFiled, address disputeFiledBy, uint32 workerPct, uint32 posterPct)"
+const EQUITY_REGISTRY_ADDRESS = '0x726a5EEa94C6d3117bbCd05336A0Cfdaf3c9327a';
+const EQUITY_ABI = [
+    "function releaseReservation(bytes32 companyId, bytes32 bountyId) external",
+    "function reservations(bytes32 companyId, bytes32 bountyId) external view returns (address founder, address beneficiary, uint128 units, bool active)"
 ];
 
 // Deadline string to days mapping
 const DEADLINE_DAYS = {
     '1day':    1,
+    '3days':   3,
     '1week':   7,
+    '2weeks':  14,
     '1month':  30,
+    '2months': 60,
     '3months': 90,
     '1 Day':   1,
     '1 Week':  7,
@@ -42,7 +44,21 @@ const DEADLINE_DAYS = {
     '3 Months':90
 };
 
+/// More time the poster agreed to give the builder (index.html, extDecide).
+/// The escrow's own deadline cannot be moved, so the later date lives on the
+/// bounty and every check here waits for it.
+export function extendedDeadline(project) {
+    const ts = Number(project && project.extendedDeadlineTs);
+    return Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : 0;
+}
+
 function deadlineExpired(project) {
+    const nowSecs = Math.floor(Date.now() / 1000);
+    if (extendedDeadline(project) > nowSecs) return false;
+    // The date written when the bid was accepted is exact; the table below is
+    // only for older bounties that have none.
+    const setTs = Number(project.deadlineTs);
+    if (Number.isFinite(setTs) && setTs > 0) return nowSecs > setTs;
     if (!project.acceptedAt) return false;
     const acceptedAt = project.acceptedAt.toDate ? project.acceptedAt.toDate() : new Date(project.acceptedAt);
     const deadlineStr = project.deadline || '1month';
@@ -74,8 +90,6 @@ export default async function handler(req, res) {
 
         const provider       = new ethers.providers.JsonRpcProvider(ARBITRUM_RPC);
         const opsWallet      = new ethers.Wallet(process.env.OPERATIONS_PRIVATE_KEY, provider);
-        const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, opsWallet);
-
         const results = [];
 
         for (const doc of snap.docs) {
@@ -97,9 +111,9 @@ export default async function handler(req, res) {
                 }
 
                 // Get escrow ID
-                const projectKey = ethers.utils.keccak256(ethers.utils.toUtf8Bytes(projectId));
-                const escrowId = await escrowContract.projectToEscrow(projectKey);
-                if (escrowId === '0x0000000000000000000000000000000000000000000000000000000000000000') {
+                // Which contract this bounty's escrow is on, and its id there.
+                const { contract: escrowContract, escrowId } = await findEscrow(project, projectId, opsWallet);
+                if (!escrowId) {
                     console.log(` ${projectId}: no escrow found, skipping`);
                     continue;
                 }
@@ -118,7 +132,8 @@ export default async function handler(req, res) {
                 // Read the deadline off the escrow rather than recomputing it
                 // from acceptedAt — the chain is the source of truth.
                 const AUTO_REFUND_GRACE = 3 * 24 * 60 * 60;
-                const refundableAt = Number(escrow.deadline) + AUTO_REFUND_GRACE;
+                // An agreed extension counts as the deadline when it is later.
+                const refundableAt = Math.max(Number(escrow.deadline), extendedDeadline(project)) + AUTO_REFUND_GRACE;
                 if (Math.floor(Date.now() / 1000) < refundableAt) {
                     console.log(` ${projectId}: refundable at ${new Date(refundableAt * 1000).toISOString()}`);
                     continue;
@@ -132,6 +147,27 @@ export default async function handler(req, res) {
                 await tx.wait();
 
                 console.log(`Refunded ${projectId}. Tx: ${tx.hash}`);
+
+                // ── Equity on a mixed bounty ──────────────────────────────
+                // The cash has gone back, so the equity reserved beside it
+                // goes back too. Before this, only a refund the poster
+                // claimed by hand released it; one made by this job left the
+                // equity reserved for good.
+                let equityReleaseTx = null;
+                if (project.equityReserved && project.companyId && !project.equityTransferred
+                    && equityReleaseAllowed(project, { escrowStatus: 3 }).ok) {
+                    try {
+                        const equity = new ethers.Contract(EQUITY_REGISTRY_ADDRESS, EQUITY_ABI, opsWallet);
+                        const cId = ethers.utils.keccak256(ethers.utils.toUtf8Bytes(project.companyId));
+                        const bId = ethers.utils.keccak256(ethers.utils.toUtf8Bytes(projectId));
+                        if ((await equity.reservations(cId, bId)).active) {
+                            const eqTx = await equity.releaseReservation(cId, bId, await gasOverrides(provider));
+                            await eqTx.wait();
+                            equityReleaseTx = eqTx.hash;
+                            console.log(`Released reserved equity for ${projectId}. Tx: ${eqTx.hash}`);
+                        }
+                    } catch (e) { console.error(`equity release failed for ${projectId}:`, e.message); }
+                }
 
                 // ── Engagement bond ───────────────────────────────────────
                 // Must run BEFORE the update below, which nulls acceptedBid —
@@ -162,6 +198,7 @@ export default async function handler(req, res) {
                     refundTxHash:        tx.hash,
                     autoRefunded:        true,
                     autoRefundReason:    'Deadline passed with no accepted submission',
+                    ...(equityReleaseTx ? { equityReserved: false, equityReleased: true, equityReleaseTxHash: equityReleaseTx } : {}),
                     bondOutcome:         _bond.action || null,
                     bondSlashBps:        _bond.action === 'slashed' ? _bond.bps : 0,
                     bondBurnedNQV8:      _bond.burned || null,

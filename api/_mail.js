@@ -43,6 +43,8 @@ export const EMAIL_RULES = {
     work_submitted:      { kind: 'updates', quiet: 10 * MINUTE },
     submission_approved: { kind: 'updates', quiet: 10 * MINUTE },
     changes_requested:   { kind: 'updates', quiet: 10 * MINUTE },
+    extension_requested: { kind: 'updates', quiet: 10 * MINUTE },
+    extension_decided:   { kind: 'updates', quiet: MINUTE },
     dispute_filed:       { kind: 'updates', quiet: HOUR },
     dispute_resolved:    { kind: 'updates', quiet: HOUR },
     team_added:          { kind: 'updates', quiet: HOUR },
@@ -52,7 +54,7 @@ export const EMAIL_RULES = {
 };
 // What a signed-in member may ask to have sent to another member. The rest
 // are sent only by the server's own jobs.
-export const MEMBER_TEMPLATES = ['bid_received', 'bid_accepted', 'work_submitted', 'submission_approved', 'changes_requested', 'dispute_filed', 'team_added'];
+export const MEMBER_TEMPLATES = ['bid_received', 'bid_accepted', 'work_submitted', 'submission_approved', 'changes_requested', 'dispute_filed', 'team_added', 'extension_requested', 'extension_decided'];
 
 function ensureApp() {
     if (!getApps().length) initializeApp({ credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
@@ -275,6 +277,30 @@ const templates = {
             heading: 'You joined a team',
             intro: `Hey ${recipientName || 'there'}, <strong style="color:#f4f4f5;">@${ownerUsername}</strong> added you to the team for <strong style="color:#f4f4f5;">${companyName}</strong>. You can now work on its plan in Studio and post bounties for it.`,
             ctaLabel: 'Open Studio'
+        })
+    }),
+
+    // The builder asked the poster for more time
+    extension_requested: ({ builderUsername, postingTitle, extra, reason }) => ({
+        subject: `More time requested on "${postingTitle}"`,
+        html: card({
+            heading: 'A request for more time',
+            intro: `<strong style="color:#f4f4f5;">@${builderUsername}</strong> has asked for more time on <strong style="color:#f4f4f5;">${postingTitle}</strong>. The due date stays as it is unless you accept.`,
+            rows: [['Extra time asked for', extra], ['Their reason', reason]],
+            ctaLabel: 'Answer the request'
+        })
+    }),
+
+    // The poster answered a request for more time
+    extension_decided: ({ posterUsername, postingTitle, extra, decision, newDue, note }) => ({
+        subject: decision === 'accepted' ? `More time agreed on "${postingTitle}"` : `Request for more time declined on "${postingTitle}"`,
+        html: card({
+            heading: decision === 'accepted' ? 'You have more time' : 'Your request was declined',
+            intro: decision === 'accepted'
+                ? `<strong style="color:#f4f4f5;">@${posterUsername}</strong> gave you ${extra} more on <strong style="color:#f4f4f5;">${postingTitle}</strong>.`
+                : `<strong style="color:#f4f4f5;">@${posterUsername}</strong> declined your request for ${extra} more on <strong style="color:#f4f4f5;">${postingTitle}</strong>. The due date has not changed.`,
+            rows: [decision === 'accepted' ? ['New due date', newDue] : null, note ? ['Their note', note] : null].filter(Boolean),
+            ctaLabel: 'Open the bounty'
         })
     }),
 

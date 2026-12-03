@@ -11,6 +11,7 @@ import { initializeApp, getApps, cert } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
 import { forwardEscrowFee } from './_rewards.js';
 import { opsAlert } from './_mail.js';
+import { findEscrow } from './_escrow.js';
 
 function getAdminDb() {
     if (!getApps().length) {
@@ -19,13 +20,7 @@ function getAdminDb() {
     return getFirestore();
 }
 
-const ESCROW_CONTRACT_ADDRESS = '0x19E9E191e5F277053Db4373FAbb8fBdEa8A30761';
 const ARBITRUM_RPC            = 'https://arb1.arbitrum.io/rpc';
-
-const ESCROW_ABI = [
-    "function adminRelease(bytes32 escrowId) external",
-    "function projectToEscrow(bytes32 projectKey) external view returns (bytes32)"
-];
 
 export default async function handler(req, res) {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -41,13 +36,30 @@ export default async function handler(req, res) {
     if (!projectId) return res.status(400).json({ error: 'Missing projectId' });
 
     try {
+        // ── Who is asking, and for which bounty ───────────────────────────
+        // This route pays the builder from the Operations wallet, so being
+        // signed in is not enough: the caller must be the person who posted
+        // this bounty. Without this check any member could release any open
+        // escrow to its builder, including a builder releasing their own.
+        if (typeof projectId !== 'string' || projectId.length > 200) return res.status(400).json({ error: 'Missing projectId' });
+        const snap = await getAdminDb().collection('subprojects').doc(projectId).get();
+        if (!snap.exists) return res.status(404).json({ error: 'Bounty not found' });
+        const project = snap.data();
+        if (!caller.service) {
+            const posterUid = project.ownerUid || project.posterUid;
+            if (!caller.uid || (caller.uid !== project.ownerUid && caller.uid !== project.posterUid) || !posterUid) {
+                return res.status(403).json({ error: 'Only the person who posted this bounty can release its escrow.' });
+            }
+        }
+        if (project.disputeFiled && !project.disputeResolved) return res.status(409).json({ error: 'A dispute is open on this bounty.' });
+        if (project.status !== 'in-progress') return res.status(409).json({ error: 'This bounty is not in progress.' });
+
         const provider      = new ethers.providers.JsonRpcProvider(ARBITRUM_RPC);
         const opsWallet     = new ethers.Wallet(process.env.OPERATIONS_PRIVATE_KEY, provider);
-        const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, opsWallet);
 
-        // Get escrow ID for this project
-        const escrowId = await escrowContract.projectToEscrow(ethers.utils.keccak256(ethers.utils.toUtf8Bytes(projectId)));
-        if (escrowId === '0x0000000000000000000000000000000000000000000000000000000000000000') {
+        // Which contract this bounty's escrow is on, and its id there.
+        const { contract: escrowContract, escrowId } = await findEscrow(project, projectId, opsWallet);
+        if (!escrowId) {
             return res.status(400).json({ error: 'No escrow found for this project' });
         }
 

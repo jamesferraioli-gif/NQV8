@@ -7,6 +7,8 @@ import { ethers } from 'ethers';
 import { verifyCaller, assertCompanyOwner } from './_auth.js';
 import { gasOverrides } from './_gas.js';
 import { opsAlert } from './_mail.js';
+import { getFirestore } from 'firebase-admin/firestore';
+import { findEscrow, equityReleaseAllowed } from './_escrow.js';
 
 const EQUITY_REGISTRY_ADDRESS = '0x726a5EEa94C6d3117bbCd05336A0Cfdaf3c9327a';
 const ARBITRUM_RPC            = 'https://arb1.arbitrum.io/rpc';
@@ -36,6 +38,34 @@ export default async function handler(req, res) {
     if (denied) return res.status(denied.status).json({ error: denied.error });
 
     try {
+        // ── Is this equity actually due back? ─────────────────────────────
+        // Owning the company is not enough. Without this a founder could
+        // call the route by hand and take reserved equity back while the
+        // builder was still working, or after they had delivered.
+        if (typeof bountyId !== 'string' || bountyId.length > 200) return res.status(400).json({ error: 'Missing companyId or bountyId' });
+        const snap = await getFirestore().collection('subprojects').doc(bountyId).get();
+        const project = snap.exists ? snap.data() : null;
+        if (!caller.service) {
+            if (!project) return res.status(404).json({ error: 'Bounty not found' });
+            if (project.companyId !== companyId) return res.status(403).json({ error: 'That bounty does not belong to this company.' });
+            // A bounty with a USDC part: the chain says whether it was refunded.
+            let escrowStatus = null;
+            const hasCash = project.compensationType === 'cash' || project.compensationType === 'mixed' || project.escrowType === 'mixed';
+            if (hasCash) {
+                const reader = new ethers.providers.JsonRpcProvider(ARBITRUM_RPC);
+                const read = async () => {
+                    const { contract, escrowId } = await findEscrow(project, bountyId, reader);
+                    return escrowId ? Number((await contract.escrows(escrowId)).status) : null;
+                };
+                escrowStatus = await read();
+                // The page calls this the moment its refund confirms, which
+                // can be a beat before this node has caught up.
+                if (escrowStatus === 0) { await new Promise(r => setTimeout(r, 2500)); escrowStatus = await read(); }
+            }
+            const verdict = equityReleaseAllowed(project, { escrowStatus });
+            if (!verdict.ok) return res.status(409).json({ error: verdict.why });
+        }
+
         const provider = new ethers.providers.JsonRpcProvider(ARBITRUM_RPC);
         const wallet   = new ethers.Wallet(process.env.OPERATIONS_PRIVATE_KEY, provider);
         const equity   = new ethers.Contract(EQUITY_REGISTRY_ADDRESS, EQUITY_ABI, wallet);

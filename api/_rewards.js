@@ -18,6 +18,7 @@
 import { ethers } from 'ethers';
 import { FieldValue } from 'firebase-admin/firestore';
 import { gasOverrides } from './_gas.js';
+import { escrowAddresses } from './_escrow.js';
 
 export const REWARDS_ADDRESS      = '0xAD69239AEC2a0ace4A7E75249CdffD8D0Bf5ad06';   // NQVateRewardsV5
 export const REWARDS_DEPLOY_BLOCK = 526694327;
@@ -138,13 +139,18 @@ export async function forwardEscrowFee({ db, txHash, subprojectId = null, reques
     if (receipt.status !== 1) return { status: 'invalid', reason: 'That transaction failed' };
 
     // ── The payout, as our escrow contract recorded it ─────────────────────
-    const escrow   = ESCROW_ADDRESS.toLowerCase();
-    const ours     = receipt.logs.filter(l => l.address.toLowerCase() === escrow);
+    // Either version of the escrow contract. Whichever one logged the payout
+    // is the one the fee must have come from.
+    const known    = escrowAddresses();
+    const ours     = receipt.logs.filter(l => known.includes(l.address.toLowerCase()));
     const released = ours.filter(l => l.topics[0] === RELEASED_TOPIC);
     const resolved = ours.filter(l => l.topics[0] === RESOLVED_TOPIC);
     if (released.length + resolved.length !== 1) {
         return { status: 'invalid', reason: 'That transaction is not a single escrow payout on the NQVate escrow contract' };
     }
+
+    const escrow   = ours.length ? ours[0].address.toLowerCase() : known[0];
+    if (ours.some(l => l.address.toLowerCase() !== escrow)) return { status: 'invalid', reason: 'That transaction touches more than one escrow contract' };
 
     // ── …and the fee really arriving here ──────────────────────────────────
     const opsAddr = ops.address.toLowerCase();
@@ -173,7 +179,7 @@ export async function forwardEscrowFee({ db, txHash, subprojectId = null, reques
 
     // ── Who it came from ───────────────────────────────────────────────────
     // Read before the claim is taken, so a failed read leaves nothing to undo.
-    const rec = await new ethers.Contract(ESCROW_ADDRESS, ESCROW_ABI, provider).escrows(escrowId);
+    const rec = await new ethers.Contract(escrow, ESCROW_ABI, provider).escrows(escrowId);
     const credits = splitTwo(fee, rec.poster, rec.worker, BOUNTY_POSTER_BPS);
 
     // ── Once only ──────────────────────────────────────────────────────────

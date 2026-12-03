@@ -21,6 +21,7 @@ import { callAnthropicJSON } from './_ai.js';
 import { settleEngagementBond, slashBpsForRuling, bondWalletFor } from './_bonds.js';
 import crypto from 'crypto';
 import { mailNotice, opsAlert } from './_mail.js';
+import { findEscrow } from './_escrow.js';
 
 if (!getApps().length) {
     initializeApp({
@@ -29,7 +30,6 @@ if (!getApps().length) {
 }
 const db = getFirestore();
 
-const ESCROW_CONTRACT_ADDRESS  = '0x19E9E191e5F277053Db4373FAbb8fBdEa8A30761'; // V3
 const EQUITY_REGISTRY_ADDRESS  = '0x726a5EEa94C6d3117bbCd05336A0Cfdaf3c9327a'; // V4
 const PLATFORM_WALLET          = '0x2c6309Ed2e36222E7e0Ce3c1376941A0D6340F4D';
 const PLATFORM_FEE_BPS         = 350;
@@ -39,11 +39,6 @@ const ARBITRUM_RPC             = 'https://arb1.arbitrum.io/rpc';
 // the stake to the founder. Keep this in sync with the arbitration prompt below.
 const EQUITY_TRANSFER_THRESHOLD = 75;
 const ZERO_BYTES32             = '0x0000000000000000000000000000000000000000000000000000000000000000';
-
-const ESCROW_ABI = [
-    "function resolveDispute(bytes32 escrowId, uint256 workerPct, uint256 posterPct, string claudeRuling) external",
-    "function projectToEscrow(bytes32 projectKey) external view returns (bytes32)"
-];
 
 const EQUITY_ABI = [
     "function completeReservation(bytes32 companyId, bytes32 bountyId, address platformWallet, uint256 feeBps) external",
@@ -170,7 +165,9 @@ Because ownership is permanent and cannot be reversed, only award ${EQUITY_TRANS
                 category:         cap(project.category, 100),
                 agreedCompensation: cap(project.compensation, 200),
                 compensationType: cap(project.compensationType, 40),
-                deadline:         cap(project.deadline, 60)
+                deadline:         cap(project.deadline, 60),
+                // More time the poster agreed to after the work began, if any.
+                deadlineExtension: Number(project.extensionDays) > 0 ? `${Math.floor(Number(project.extensionDays))} days added by agreement of the poster` : 'none'
             },
             parties: {
                 poster: cap(poster.username, 80),
@@ -313,10 +310,9 @@ Rule on this dispute. Respond with the JSON object only.`;
 
         // ── USDC leg (cash-only AND mixed bounties) ───────────────────────
         if (!isEquityOnly) {
-            const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, opsWallet);
-            const escrowId       = await escrowContract.projectToEscrow(toBytes32(projectId));
+            const { contract: escrowContract, escrowId } = await findEscrow(project, projectId, opsWallet);
 
-            if (escrowId === ZERO_BYTES32) {
+            if (!escrowId) {
                 if (!hasEquity) throw new Error('No escrow found for this project');
                 console.warn(` ${projectId}: no USDC escrow found — equity leg only`);
             } else {

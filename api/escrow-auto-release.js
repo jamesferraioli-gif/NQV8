@@ -11,20 +11,15 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { gasOverrides } from './_gas.js';
 import { forwardEscrowFee } from './_rewards.js';
 import { notifyAndMail } from './_mail.js';
+import { findEscrow } from './_escrow.js';
 
 if (!getApps().length) {
     initializeApp({ credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
 }
 const db = getFirestore();
 
-const ESCROW_CONTRACT_ADDRESS = '0x19E9E191e5F277053Db4373FAbb8fBdEa8A30761';
 const ARBITRUM_RPC            = 'https://arb1.arbitrum.io/rpc';
 const AUTO_RELEASE_DAYS       = parseInt(process.env.AUTO_RELEASE_DAYS || '7');
-
-const ESCROW_ABI = [
-    "function adminRelease(bytes32 escrowId) external",
-    "function projectToEscrow(bytes32 projectKey) external view returns (bytes32)"
-];
 
 export default async function handler(req, res) {
     if (req.method !== 'POST' && req.method !== 'GET') {
@@ -50,7 +45,6 @@ export default async function handler(req, res) {
 
         const provider       = new ethers.providers.JsonRpcProvider(ARBITRUM_RPC);
         const opsWallet      = new ethers.Wallet(process.env.OPERATIONS_PRIVATE_KEY, provider);
-        const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, opsWallet);
 
         const results = [];
 
@@ -74,10 +68,9 @@ export default async function handler(req, res) {
                 if (submittedAt > cutoff) continue;
 
                 // Get escrow ID
-                const projectKey = ethers.utils.keccak256(ethers.utils.toUtf8Bytes(projectId));
-                const escrowId   = await escrowContract.projectToEscrow(projectKey);
+                const { contract: escrowContract, escrowId } = await findEscrow(project, projectId, opsWallet);
 
-                if (escrowId === '0x0000000000000000000000000000000000000000000000000000000000000000') {
+                if (!escrowId) {
                     console.log(` ${projectId}: no escrow found, skipping`);
                     continue;
                 }
