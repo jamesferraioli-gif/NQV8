@@ -153,7 +153,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
-    <link rel="stylesheet" href="/public/styles.css?v=7dde918087">
+    <link rel="stylesheet" href="/public/styles.css?v=d9d80ff02a">
 </head>
 
 <body class="bg-black text-white min-h-screen">
@@ -4846,6 +4846,10 @@ const ESCROW_ABI = [
     "function canClaimRefund(bytes32 escrowId) external view returns (bool)",
     "function previewWorkerPayout(uint256 amount) external pure returns (uint256 workerAmount, uint256 platformFee)",
     "function projectToEscrow(bytes32) external view returns (bytes32)",
+    // V4 only
+    "function escrowIdOf(string projectId, address poster) external view returns (bytes32)",
+    "function extendDeadline(bytes32 escrowId, uint256 newDeadline) external",
+    "function requestChanges(bytes32 escrowId) external",
     "function escrows(bytes32) external view returns (address poster, address worker, uint128 amount, uint64 deadline, uint64 createdAt, uint64 submittedAt, uint64 autoReleaseAt, uint8 status, bool disputeFiled, address disputeFiledBy, uint32 workerPct, uint32 posterPct)",
     "event EscrowReleased(bytes32 indexed escrowId, address worker, uint256 workerAmount, uint256 platformFee)"
 ];
@@ -6424,6 +6428,8 @@ async function recordProtocolFee(amount, feeType, txHash, currency = 'USDC') {
                     const projSnap = await db.collection('projects').doc(notif.projectId).get();
                     if (projSnap.exists) showProjectDetail(notif.projectId, projSnap.data());
                 }
+            } else if (notif.type === 'mailbox') {
+                showMailbox('inbox');
             } else if (notif.type === 'message' || notif.type === 'chat') {
                 navigateTo('chat');
             } else if (notif.postId) {
@@ -7719,7 +7725,7 @@ async function loadTotalFundingReceivedStat() {
                     <div class="bg-zinc-800 rounded-3xl p-6 mb-8">
                         <p class="text-sm text-zinc-400">Agreed Terms</p>
                         <p class="text-xl font-semibold">${project.acceptedBid?.amount || project.compensation}</p>
-                        ${project.deadline ? `<p class="text-sm text-zinc-400 mt-2">Deadline: ${project.deadline}</p>` : ''}
+                        ${extensionHtml(projectId, project)}
                     </div>
                     <div class="flex gap-3 mb-8">
                         <button onclick="messageBidderFromDetail()" class="flex-1 py-4 border border-cyan-400 text-cyan-400 font-semibold rounded-3xl"><i class="fa-solid fa-comment" aria-hidden="true"></i> Open Chat</button>
@@ -8902,23 +8908,26 @@ function hideEditPostingModal() {
 
                         const cashMatch = compensationStr.match(/\$([\d,]+(?:\.\d+)?)\s*usdc/i);
                         let escrowTxHash = null;
+                        const _escAddr3m = escrowNewAddress(), _dueTs3m = deadlineToTimestamp(deadline);
+                        let _escId3m = null;
                         if (cashMatch) {
                             const cashAmount = parseFloat(cashMatch[1].replace(',', ''));
                             const cashRaw = ethers.utils.parseUnits(cashAmount.toFixed(6), 6);
-                            const deadlineTs = deadlineToTimestamp(deadline);
+                            const deadlineTs = _dueTs3m;
                             if (btn) btn.textContent = 'Locking USDC...';
                             const _ro3m = new ethers.Contract(USDC_ADDRESS, ['function allowance(address,address) view returns (uint256)'], new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
                             const _rw3m = new ethers.Contract(USDC_ADDRESS, ['function approve(address,uint256) returns (bool)'], signer);
-                            const allowance3m = await _ro3m.allowance(connectedAddress, ESCROW_CONTRACT_ADDRESS);
+                            const allowance3m = await _ro3m.allowance(connectedAddress, _escAddr3m);
                             if (allowance3m.lt(cashRaw)) {
-                                const _approve3m = await _rw3m.approve(ESCROW_CONTRACT_ADDRESS, cashRaw);
+                                const _approve3m = await _rw3m.approve(_escAddr3m, cashRaw);
                                 await confirmTx(_approve3m);
                             }
-                            const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, signer);
+                            const escrowContract = new ethers.Contract(_escAddr3m, ESCROW_ABI, signer);
                             const _escTx3m = await escrowContract.createEscrow(currentProjectId, workerWallet, cashRaw, deadlineTs);
                             await confirmTx(_escTx3m);
                             if (!_escTx3m.hash) throw new Error('Escrow was not created');
                             escrowTxHash = _escTx3m.hash;
+                            if (escrowV4Live()) _escId3m = await escrowIdFromTx(escrowTxHash, 6);
                         }
 
                         await projectRef.update({
@@ -8928,6 +8937,10 @@ function hideEditPostingModal() {
                             acceptedBidderUid: bid.bidderUid,
                             acceptedBidderUsername: bid.bidderName,
                             deadline: deadline,
+                            deadlineTs: _dueTs3m,
+                            deadlineSetAt: firebase.firestore.FieldValue.serverTimestamp(),
+                            ...(cashMatch ? { escrowContractAddress: _escAddr3m } : {}),
+                            ...(_escId3m ? { escrowId: _escId3m } : {}),
                             bidsOpen: false,
                             escrowType: cashMatch ? 'mixed' : 'equity',
                             equityUnits,
@@ -9006,7 +9019,7 @@ function hideEditPostingModal() {
                     return alert('Cannot accept this bid — the payment wallet matches the poster\'s wallet. The builder must use a different wallet address.');
                 }
 
-                const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, signer);
+                const escrowContract = new ethers.Contract(escrowNewAddress(), ESCROW_ABI, signer);
                 const deadlineTs = deadlineToTimestamp(deadline);
 
                 const btn = document.getElementById('accept-bid-btn');
@@ -9017,20 +9030,20 @@ function hideEditPostingModal() {
                     const amountRaw = ethers.utils.parseUnits(String(amountNum), 18);
                     const _ro4 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
                     const _rw4 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], signer);
-                    const allowance = await _ro4.allowance(connectedAddress, ESCROW_CONTRACT_ADDRESS);
+                    const allowance = await _ro4.allowance(connectedAddress, escrowNewAddress());
                     if (allowance.lt(amountRaw)) {
                         if (btn) btn.textContent = 'Waiting for approval...';
-                        const _approve4 = await _rw4.approve(ESCROW_CONTRACT_ADDRESS, amountRaw);
+                        const _approve4 = await _rw4.approve(escrowNewAddress(), amountRaw);
                         await confirmTx(_approve4);
                     }
                 } else {
                     const amountRaw = ethers.utils.parseUnits(amountNum.toFixed(6), 6);
                     const _ro5 = new ethers.Contract(USDC_ADDRESS, ['function allowance(address,address) view returns (uint256)'], new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
                     const _rw5 = new ethers.Contract(USDC_ADDRESS, ['function approve(address,uint256) returns (bool)'], signer);
-                    const allowance = await _ro5.allowance(connectedAddress, ESCROW_CONTRACT_ADDRESS);
+                    const allowance = await _ro5.allowance(connectedAddress, escrowNewAddress());
                     if (allowance.lt(amountRaw)) {
                         if (btn) btn.textContent = 'Waiting for approval...';
-                        const _approve5 = await _rw5.approve(ESCROW_CONTRACT_ADDRESS, amountRaw);
+                        const _approve5 = await _rw5.approve(escrowNewAddress(), amountRaw);
                         await confirmTx(_approve5);
                     }
                 }
@@ -9041,11 +9054,12 @@ function hideEditPostingModal() {
                     ? ethers.utils.parseUnits(String(amountNum), 18)
                     : ethers.utils.parseUnits(amountNum.toFixed(6), 6);
 
-                const escrowContractFresh = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, signer);
+                const escrowContractFresh = new ethers.Contract(escrowNewAddress(), ESCROW_ABI, signer);
                 const _escTx4 = await escrowContractFresh.createEscrow(currentProjectId, workerWallet, amountRaw, deadlineTs);
                 await confirmTx(_escTx4);
                 if (!_escTx4.hash) throw new Error('Escrow was not created');
                 const escrowTx = { hash: _escTx4.hash };
+                const _newEscrowId = escrowV4Live() && !isNQV8 ? await escrowIdFromTx(escrowTx.hash, 6) : null;
 
                 // Update Firestore
                 await projectRef.update({
@@ -9059,7 +9073,8 @@ function hideEditPostingModal() {
                     deadlineTs: deadlineTs,
                     deadlineSetAt: firebase.firestore.FieldValue.serverTimestamp(),
                     escrowTxHash: escrowTx.hash,
-                    escrowContractAddress: ESCROW_CONTRACT_ADDRESS,
+                    escrowContractAddress: escrowNewAddress(),
+                    ...(_newEscrowId ? { escrowId: _newEscrowId } : {}),
                     escrowCurrency: isNQV8 ? 'NQV8' : 'USDC',
                     escrowAmount: amountNum
                 });
@@ -9207,10 +9222,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                 await connectWallet();
                 if (!connectedAddress || !signer) return { ok: false, reason: 'wallet' };
             }
-            const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, signer);
-            const escrowId = await escrowContract.projectToEscrow(
-                ethers.utils.keccak256(ethers.utils.toUtf8Bytes(projectId))
-            );
+            const { contract: escrowContract, escrowId } = await escrowLookup(projectId, signer);
             // Equity-only bounties have no USDC escrow — nothing to arm.
             if (!escrowId || /^0x0+$/.test(escrowId)) return { ok: true, reason: 'no-escrow' };
 
@@ -9569,8 +9581,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
             if (!await nqConfirm(confirmMsg)) return;
 
             try {
-                const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, signer);
-                const escrowId = await escrowContract.projectToEscrow(ethers.utils.keccak256(ethers.utils.toUtf8Bytes(currentProjectId)));
+                const { contract: escrowContract, escrowId } = await escrowLookup(currentProjectId, signer, currentProject);
                 const hasEscrow = escrowId !== '0x0000000000000000000000000000000000000000000000000000000000000000';
 
                 // ── Equity-ONLY path — approve work, equity releases at review ──
@@ -9881,6 +9892,12 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
             const feedback = await nqPrompt("What changes would you like the other party to make?\n\nBe specific:");
 
             if (feedback === null || feedback.trim() === "") return;
+
+            // On the V4 escrow this also resets the builder's 7-day
+            // auto-release clock. Without it they could claim full payment a
+            // week after a submission you had asked them to change.
+            const _onChain = await escrowRequestChangesOnChain(currentProjectId, currentProject);
+            if (!_onChain.ok) return alert(_onChain.msg);
 
             try {
                 const projectRef = db.collection("subprojects").doc(currentProjectId);
@@ -16862,25 +16879,53 @@ async function fileProjectDispute(projectId) {
     if (!await nqConfirm(`File a Dispute\n\nHow it works:\n• Claude AI reviews all evidence immediately\n• Claude issues a binding ruling — no human review\n• Funds are split on-chain automatically\n• There is no appeals process\n\nNQVate is NOT a party to this dispute. Claude acts as sole arbitrator.\n\nFee: ${disputeNQV8Amount} NQV8 (non-refundable, even if you lose)\n\nContinue?`)) return;
 
     try {
-        const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, signer);
-        const escrowId = await escrowContract.projectToEscrow(ethers.utils.keccak256(ethers.utils.toUtf8Bytes(projectId)));
-        const hasEscrow = escrowId !== '0x0000000000000000000000000000000000000000000000000000000000000000';
-        if (!hasEscrow) return alert("No escrow found for this project.");
+        const _dp = (await db.collection("subprojects").doc(projectId).get()).data() || {};
+        const { contract: escrowContract, escrowId } = await escrowLookup(projectId, signer, _dp);
+        const hasEscrow = escrowId !== ESCROW_ZERO_ID;
+        // An equity-only bounty has no USDC escrow to freeze; the ruling is
+        // carried out on the equity reservation instead.
+        const equityOnly = !hasEscrow && !!_dp.equityReserved && !_dp.equityTransferred && (_dp.escrowType === 'equity' || _dp.compensationType === 'equity');
+        if (!hasEscrow && !equityOnly) return alert("No escrow found for this project.");
+        if (_dp.disputeFiled) return alert("A dispute has already been filed on this bounty.");
 
-        // Pay dispute fee in NQV8 (not USDC)
         const disputeFeeRaw = ethers.utils.parseUnits(String(disputeNQV8Amount), 18);
-        const _ro6 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
-        const _rw6 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], signer);
-        const allowance = await _ro6.allowance(connectedAddress, ESCROW_CONTRACT_ADDRESS);
-        if (allowance.lt(disputeFeeRaw)) {
-            const _approve6 = await _rw6.approve(ESCROW_CONTRACT_ADDRESS, disputeFeeRaw);
-            await confirmTx(_approve6);
+        let disputeTx;
+        if (equityOnly || escrowIsV4(_dp)) {
+            // The fee is paid in NQV8 through the rewards contract, like every
+            // other NQV8 fee. The V4 escrow charges nothing to file.
+            const _ro6 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)'], new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
+            const _rw6 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function approve(address,uint256) returns (bool)'], signer);
+            if ((await _ro6.allowance(connectedAddress, REWARDS_CONTRACT_ADDRESS)).lt(disputeFeeRaw)) {
+                const _approve6 = await _rw6.approve(REWARDS_CONTRACT_ADDRESS, feeAllowance(disputeFeeRaw));
+                await confirmTx(_approve6);
+            }
+            // Freeze the escrow first: if that fails nothing has been paid.
+            let _dispHash = null;
+            if (hasEscrow) {
+                const _dispTx = await escrowContract.fileDispute(escrowId);
+                await confirmTx(_dispTx);
+                if (!_dispTx.hash) throw new Error('Dispute was not filed on-chain');
+                _dispHash = _dispTx.hash;
+            }
+            const _feeTx6 = await new ethers.Contract(REWARDS_CONTRACT_ADDRESS, REWARDS_ABI, signer).payNQV8Fee(connectedAddress, disputeFeeRaw);
+            await confirmTx(_feeTx6);
+            if (!_feeTx6.hash) throw new Error('The dispute fee did not confirm');
+            await recordProtocolFee(disputeNQV8Amount, 'dispute', _feeTx6.hash, 'NQV8');
+            disputeTx = { hash: _dispHash || _feeTx6.hash };
+        } else {
+            // A bounty still on the V3 escrow: unchanged.
+            const _ro6 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
+            const _rw6 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], signer);
+            const allowance = await _ro6.allowance(connectedAddress, ESCROW_CONTRACT_ADDRESS);
+            if (allowance.lt(disputeFeeRaw)) {
+                const _approve6 = await _rw6.approve(ESCROW_CONTRACT_ADDRESS, disputeFeeRaw);
+                await confirmTx(_approve6);
+            }
+            const _dispTx = await escrowContract.fileDispute(escrowId);
+            await confirmTx(_dispTx);
+            if (!_dispTx.hash) throw new Error('Dispute was not filed on-chain');
+            disputeTx = { hash: _dispTx.hash };
         }
-
-        const _dispTx = await escrowContract.fileDispute(escrowId);
-        await confirmTx(_dispTx);
-        if (!_dispTx.hash) throw new Error('Dispute was not filed on-chain');
-        const disputeTx = { hash: _dispTx.hash };
 
         await db.collection("subprojects").doc(projectId).update({
             disputeFiled:   true,
@@ -16935,23 +16980,23 @@ async function loadEscrowActions(projectId, project) {
 
     try {
         const arbProvider = new ethers.providers.JsonRpcProvider(ARBITRUM_RPC);
-        const escrowReadOnly = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, arbProvider);
-        const escrowId = await escrowReadOnly.projectToEscrow(ethers.utils.keccak256(ethers.utils.toUtf8Bytes(projectId)));
+        const { contract: escrowReadOnly, escrowId } = await escrowLookup(projectId, arbProvider, project);
         const noEscrow = escrowId === '0x0000000000000000000000000000000000000000000000000000000000000000';
 
         if (noEscrow) {
             // Check if this is an equity bounty — those have no USDC escrow by design
             if (project.escrowType === 'equity' || project.compensationType === 'equity') {
-                container.innerHTML = `<div class="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4 text-sm text-emerald-400">Equity bounty — ${project.equityUnits ? (project.equityUnits / 100).toFixed(2) + '%' : ''} reserved on-chain via the Equity Registry. Transfers automatically when work is approved and reviewed.</div>`;
+                container.innerHTML = `<div class="bg-emerald-500/10 border border-emerald-500/30 rounded-2xl p-4 text-sm text-emerald-400">Equity bounty — ${project.equityUnits ? (project.equityUnits / 100).toFixed(2) + '%' : ''} reserved on-chain via the Equity Registry. Transfers automatically when work is approved and reviewed.</div>` + equityOnlyActionsHtml(projectId, project);
                 return;
             }
             container.innerHTML = `<div class="bg-zinc-800 rounded-2xl p-4 text-sm text-zinc-400">This project was posted before escrow was enabled. Payment handled manually.</div>`;
             return;
         }
 
-        const [core] = await escrowReadOnly.getEscrowByProject(projectId);
+        const core = await escrowReadOnly.escrows(escrowId);
         const statusMap = ['Active', 'Submitted', 'Released', 'Refunded', 'Disputed', 'Resolved'];
         const status = statusMap[core.status] || 'Unknown';
+        const _notMyEscrow = currentUser.uid === project.acceptedBidderUid && connectedAddress && core.worker.toLowerCase() !== connectedAddress.toLowerCase();
         const isPoster = currentUser.uid === project.posterUid || currentUser.uid === project.ownerUid;
         const isWorker = currentUser.uid === project.acceptedBidderUid;
         const amountFormatted = `$${parseFloat(ethers.utils.formatUnits(core.amount, 6)).toFixed(2)} USDC`;
@@ -16968,6 +17013,8 @@ async function loadEscrowActions(projectId, project) {
                     <span class="text-zinc-500">(${project.equityUnits} units${project.equityTransferred ? ' — transferred' : ' — releases on approval'})</span></p>` : ''}            
                 </div>`;
 
+        if (_notMyEscrow) html += `<p class="text-sm text-amber-300 bg-amber-400/10 border border-amber-400/30 rounded-2xl p-4 mb-4">This escrow pays a different wallet from the one you have connected (${ecoEsc(core.worker.slice(0, 6))}…${ecoEsc(core.worker.slice(-4))}). Connect that wallet, or check with the poster before you start.</p>`;
+
         if (isPoster && (status === 'Active' || status === 'Submitted')) {
             if (status === 'Submitted') {
                 html += `<button onclick="acceptSubmission(0)" class="w-full py-4 bg-emerald-500 hover:bg-emerald-600 text-black font-semibold rounded-3xl mb-3"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Accept & Release Funds from Escrow</button>`;
@@ -16983,7 +17030,9 @@ async function loadEscrowActions(projectId, project) {
 
         if (isPoster && status === 'Active') {
             const canRefund = await escrowReadOnly.canClaimRefund(escrowId);
-            if (canRefund) html += `<button onclick="claimEscrowRefund('${projectId}')" class="w-full py-4 bg-amber-500 text-black font-semibold rounded-3xl mt-3"><i class="fa-solid fa-coins" aria-hidden="true"></i> Claim Refund (Deadline Passed)</button>`;
+            // More time was agreed: the refund waits for the new date.
+            if (canRefund && extHoldsRefund(project)) html += `<p class="text-xs text-zinc-400 mt-3">You gave the builder more time. A refund for a missed deadline opens on ${extDate(Number(project.extendedDeadlineTs) + EXT_REFUND_GRACE)}.</p>`;
+            else if (canRefund) html += `<button onclick="claimEscrowRefund('${projectId}')" class="w-full py-4 bg-amber-500 text-black font-semibold rounded-3xl mt-3"><i class="fa-solid fa-coins" aria-hidden="true"></i> Claim Refund (Deadline Passed)</button>`;
         }
 
         if (status === 'Disputed') {
@@ -17007,8 +17056,7 @@ async function claimAutoReleaseEscrow(projectId) {
     if (!connectedAddress || !signer) return alert("Please connect your wallet first.");
     if (!await nqConfirm("Claim auto-release? 7 days have passed since you submitted. 96.5% will be released to you now.")) return;
     try {
-        const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, signer);
-        const escrowId = await escrowContract.projectToEscrow(ethers.utils.keccak256(ethers.utils.toUtf8Bytes(projectId)));
+        const { contract: escrowContract, escrowId } = await escrowLookup(projectId, signer);
         const tx = await escrowContract.claimAutoRelease(escrowId);
         await confirmTx(tx);
         await db.collection("subprojects").doc(projectId).update({ status: "completed", completedAt: firebase.firestore.FieldValue.serverTimestamp(), escrowAutoReleased: true });
@@ -17029,8 +17077,8 @@ async function claimEscrowRefund(projectId) {
     try {
         const projectSnap = await db.collection("subprojects").doc(projectId).get();
         const project = projectSnap.data();
-        const escrowContract = new ethers.Contract(ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, signer);
-        const escrowId = await escrowContract.projectToEscrow(ethers.utils.keccak256(ethers.utils.toUtf8Bytes(projectId)));
+        if (extHoldsRefund(project)) return alert(`You gave the builder more time on this bounty. A refund for a missed deadline opens on ${extDate(Number(project.extendedDeadlineTs) + EXT_REFUND_GRACE)}.`);
+        const { contract: escrowContract, escrowId } = await escrowLookup(projectId, signer, project);
         const tx = await escrowContract.claimRefund(escrowId);
         await confirmTx(tx);
 
@@ -17618,6 +17666,10 @@ async function loadGrowTab() {
                             class="w-full py-3 bg-zinc-700 hover:bg-zinc-600 text-white text-sm font-semibold rounded-xl transition-colors">
                         <i class="fa-solid fa-ticket" aria-hidden="true"></i> User Support Queue
                     </button>
+                    <button onclick="showMailbox('inbox')"
+                            class="w-full py-3 bg-zinc-700 hover:bg-zinc-600 text-white text-sm font-semibold rounded-xl transition-colors">
+                        <i class="fa-solid fa-envelope" aria-hidden="true"></i> Mailbox
+                    </button>
                     <button onclick="showPlatformAnalytics()"
                             class="w-full py-3 bg-zinc-700 hover:bg-zinc-600 text-white text-sm font-semibold rounded-xl transition-colors">
                         <i class="fa-solid fa-chart-line" aria-hidden="true"></i> Platform Analytics
@@ -17710,6 +17762,10 @@ function showCompanyManageModal(companyId, company) {
                 <button onclick="document.getElementById('company-manage-modal').remove(); showAdminSupportQueue()"
                         class="w-full py-3 bg-zinc-700 hover:bg-zinc-600 text-white text-sm rounded-xl">
                     <i class="fa-solid fa-ticket" aria-hidden="true"></i> User Support Queue
+                </button>
+                <button onclick="document.getElementById('company-manage-modal').remove(); showMailbox('inbox')"
+                        class="w-full py-3 bg-zinc-700 hover:bg-zinc-600 text-white text-sm rounded-xl">
+                    <i class="fa-solid fa-envelope" aria-hidden="true"></i> Mailbox
                 </button>
                 <button onclick="document.getElementById('company-manage-modal').remove(); showPlatformAnalytics()"
                         class="w-full py-3 bg-zinc-700 hover:bg-zinc-600 text-white text-sm rounded-xl">
@@ -21900,6 +21956,273 @@ function nqvSheet(html, wide) {
 }
 function nqvSheetClose() { const m = document.getElementById('nqv-sheet-modal'); if (m) m.classList.add('hidden'); }
 
+// ====================== FOUNDER MAILBOX ======================
+// jim@nqvate.com, read and written here and nowhere else. The mail itself
+// lives on the server (the `mailbox` collection, which no browser can read
+// directly); everything goes through /api/mailbox, which answers admins only.
+const MBX = { folder: 'inbox', items: [], unread: 0, view: 'list', msg: null, draft: null, note: '', busy: false, pictures: false, asSent: false, address: 'jim@nqvate.com' };
+const MBX_FOLDERS = [['inbox', 'Inbox', 'inbox'], ['drafts', 'Drafts', 'file-pen'], ['sent', 'Sent', 'paper-plane'], ['trash', 'Trash', 'trash']];
+const mbxEsc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const mbxIsAdmin = () => !!currentUser && ADMIN_UIDS.includes(currentUser.uid);
+const mbxSize = n => n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n > 1024 ? Math.round(n / 1024) + ' KB' : (n || 0) + ' B';
+function mbxWhen(ms, long) {
+    if (!ms) return '';
+    const d = new Date(ms), now = new Date();
+    if (long) return d.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+    if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    return d.toLocaleDateString([], d.getFullYear() === now.getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+async function mbxApi(action, data) {
+    const resp = await fetch('/api/mailbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await authToken()}` },
+        body: JSON.stringify({ action, ...(data || {}) })
+    });
+    const out = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(out.error || 'HTTP ' + resp.status);
+    return out;
+}
+
+async function showMailbox(folder) {
+    if (!mbxIsAdmin()) return;
+    MBX.folder = folder || MBX.folder || 'inbox'; MBX.view = 'list'; MBX.msg = null; MBX.draft = null; MBX.note = '';
+    MBX.busy = true; mbxRender();
+    try {
+        const out = await mbxApi('list', { folder: MBX.folder });
+        MBX.items = out.items || []; MBX.unread = out.unread || 0; MBX.address = out.address || MBX.address;
+    } catch (e) { MBX.items = []; MBX.note = 'Could not load the mailbox: ' + e.message; }
+    MBX.busy = false; mbxRender();
+}
+
+function mbxHead() {
+    return `
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+            <div>
+                <h3 class="text-xl font-bold text-white">Mailbox</h3>
+                <p class="text-xs text-zinc-400">${mbxEsc(MBX.address)}</p>
+            </div>
+            <button onclick="mbxCompose()" class="px-4 py-2 bg-cyan-400 text-black text-sm font-semibold rounded-xl hover:bg-cyan-300"><i class="fa-solid fa-pen" aria-hidden="true"></i> New email</button>
+        </div>
+        <div class="flex flex-wrap gap-2 mb-4" role="tablist" aria-label="Mail folders">
+            ${MBX_FOLDERS.map(([k, label, icon]) => `<button role="tab" aria-selected="${MBX.folder === k && MBX.view !== 'compose'}" onclick="showMailbox('${k}')" class="shrink-0 px-3 py-1.5 rounded-lg text-sm font-semibold ${MBX.folder === k && MBX.view !== 'compose' ? 'bg-white text-black' : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'}"><i class="fa-solid fa-${icon}" aria-hidden="true"></i> ${label}${k === 'inbox' && MBX.unread ? ` <span class="ml-1 px-1.5 rounded-full bg-cyan-400 text-black text-xs">${MBX.unread}</span>` : ''}</button>`).join('')}
+        </div>
+        ${MBX.note ? `<div id="mbx-note" role="status" class="mb-4 px-3 py-2 rounded-xl bg-zinc-800 text-sm text-zinc-200">${mbxEsc(MBX.note)}</div>` : ''}`;
+}
+
+function mbxRender() {
+    const body = MBX.view === 'compose' ? mbxComposeHtml() : MBX.view === 'read' && MBX.msg ? mbxReadHtml() : mbxListHtml();
+    nqvSheet(`<div id="mbx">${mbxHead()}${body}</div>`, 'xl');
+    if (MBX.view === 'read' && MBX.msg && MBX.asSent) mbxFillFrame();
+}
+
+function mbxListHtml() {
+    if (MBX.busy) return `<p class="py-10 text-center text-sm text-zinc-400">Loading...</p>`;
+    if (!MBX.items.length) {
+        const empty = { inbox: 'No email yet. Anything sent to ' + MBX.address + ' shows up here.', drafts: 'No drafts. An email you start and save is kept here.', sent: 'Nothing sent yet.', trash: 'Trash is empty.' };
+        return `<p class="py-10 text-center text-sm text-zinc-400">${mbxEsc(empty[MBX.folder])}</p>`;
+    }
+    const out = MBX.folder !== 'inbox' && MBX.folder !== 'trash';
+    return `<ul class="divide-y divide-zinc-800 border border-zinc-800 rounded-2xl overflow-hidden">${MBX.items.map(m => {
+        const mine = m.direction === 'out';
+        const who = mine ? 'To: ' + ((m.to || []).join(', ') || '(nobody yet)') : (m.fromName || m.from || 'Unknown sender');
+        return `<li><button onclick="mbxOpen('${mbxEsc(m.id)}')" class="w-full text-left px-4 py-3 hover:bg-zinc-800 flex items-start gap-3">
+            <span class="mt-2 w-2 h-2 rounded-full shrink-0 ${m.read ? 'bg-transparent' : 'bg-cyan-400'}" ${m.read ? 'aria-hidden="true"' : 'role="img" aria-label="Unread"'}></span>
+            <span class="min-w-0 flex-1">
+                <span class="flex items-baseline justify-between gap-3">
+                    <span class="truncate text-sm ${m.read ? 'text-zinc-200' : 'text-white font-semibold'}">${mbxEsc(who)}</span>
+                    <span class="shrink-0 text-xs text-zinc-400">${mbxWhen(m.at)}</span>
+                </span>
+                <span class="block truncate text-sm ${m.read ? 'text-zinc-300' : 'text-white font-semibold'}">${m.attachments ? '<i class="fa-solid fa-paperclip text-zinc-400" role="img" aria-label="Has files"></i> ' : ''}${mbxEsc(m.subject || '(no subject)')}</span>
+                <span class="block truncate text-xs text-zinc-400">${mbxEsc(m.snippet || '')}</span>
+            </span>
+        </button></li>`;
+    }).join('')}</ul>
+    <p class="mt-3 text-xs text-zinc-400">${MBX.folder === 'trash' ? 'Email in Trash stays until you delete it for good.' : out ? '' : 'Only you can open this mailbox. Nothing here is forwarded anywhere else.'}</p>`;
+}
+
+async function mbxOpen(id) {
+    const item = MBX.items.find(m => m.id === id);
+    MBX.note = '';
+    try {
+        const { message } = await mbxApi('get', { id });
+        if (message.folder === 'drafts') {
+            return mbxCompose({ id, to: message.toText || (message.to || []).join(', '), cc: message.ccText || (message.cc || []).join(', '), subject: message.subject, text: message.text, separate: message.separate, replyTo: message.replyTo });
+        }
+        if (item && !item.read) { item.read = true; MBX.unread = Math.max(0, MBX.unread - 1); }
+        MBX.msg = message; MBX.view = 'read'; MBX.asSent = false; MBX.pictures = false; MBX.files = null;
+    } catch (e) { MBX.note = 'Could not open that email: ' + e.message; }
+    mbxRender();
+}
+
+function mbxReadHtml() {
+    const m = MBX.msg, mine = m.direction === 'out', inTrash = m.folder === 'trash';
+    const auth = m.auth, failedAuth = auth && [auth.spf, auth.dkim, auth.dmarc].some(v => v && !/^(pass|none|neutral|)$/i.test(v)) && !/pass/i.test(auth.dmarc || '');
+    const btn = 'px-3 py-1.5 rounded-lg text-sm font-semibold bg-zinc-800 text-zinc-200 hover:bg-zinc-700';
+    return `
+        <div class="flex flex-wrap items-center gap-2 mb-4">
+            <button onclick="showMailbox()" class="${btn}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back</button>
+            ${!mine && !inTrash ? `<button onclick="mbxReply()" class="px-3 py-1.5 rounded-lg text-sm font-semibold bg-cyan-400 text-black hover:bg-cyan-300"><i class="fa-solid fa-reply" aria-hidden="true"></i> Reply</button>` : ''}
+            ${mine && !inTrash ? `<button onclick="mbxAgain()" class="${btn}"><i class="fa-solid fa-copy" aria-hidden="true"></i> Use as a new email</button>` : ''}
+            ${!mine && !inTrash ? `<button onclick="mbxUnread()" class="${btn}">Mark as unread</button>` : ''}
+            ${inTrash ? `<button onclick="mbxRestore()" class="${btn}"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Put back</button>` : ''}
+            <button onclick="mbxTrash()" class="px-3 py-1.5 rounded-lg text-sm font-semibold bg-zinc-800 text-red-300 hover:bg-zinc-700"><i class="fa-solid fa-trash" aria-hidden="true"></i> ${inTrash ? 'Delete for good' : 'Delete'}</button>
+        </div>
+        <h4 class="text-lg font-bold text-white break-words">${mbxEsc(m.subject || '(no subject)')}</h4>
+        <dl class="mt-2 mb-4 text-sm text-zinc-300 space-y-0.5">
+            <div><dt class="inline text-zinc-400">From: </dt><dd class="inline break-all">${m.fromName ? mbxEsc(m.fromName) + ' &lt;' + mbxEsc(m.from) + '&gt;' : mbxEsc(m.from)}</dd></div>
+            <div><dt class="inline text-zinc-400">To: </dt><dd class="inline break-all">${mbxEsc((m.to || []).join(', '))}</dd></div>
+            ${(m.cc || []).length ? `<div><dt class="inline text-zinc-400">Cc: </dt><dd class="inline break-all">${mbxEsc(m.cc.join(', '))}</dd></div>` : ''}
+            <div><dt class="inline text-zinc-400">${mine ? 'Sent' : 'Received'}: </dt><dd class="inline">${mbxWhen(m.at, true)}</dd></div>
+        </dl>
+        ${mine && m.separate ? `<p class="mb-3 text-xs text-zinc-400">Each person got their own copy and cannot see the others.</p>` : ''}
+        ${(m.failed || []).length ? `<div class="mb-3 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/20 text-sm text-red-300">Not delivered to: ${mbxEsc(m.failed.map(f => f.to + ' (' + f.error + ')').join('; '))}</div>` : ''}
+        ${failedAuth ? `<div class="mb-3 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-sm text-amber-300">This email did not pass the usual sender checks, so it may not really be from ${mbxEsc(m.from)}. Be careful with any links or requests in it.</div>` : ''}
+        ${MBX.asSent
+            ? `<iframe id="mbx-frame" title="The email as it was sent" sandbox="" referrerpolicy="no-referrer" class="w-full h-[60vh] rounded-xl bg-white"></iframe>`
+            : `<div id="mbx-text" class="whitespace-pre-wrap break-words text-sm leading-relaxed text-zinc-100 bg-zinc-950 rounded-xl p-4">${mbxLinkify(m.text || '(This email has no text.)')}</div>`}
+        ${m.html ? `<div class="mt-2 flex flex-wrap gap-2">
+            <button onclick="mbxAsSent(${!MBX.asSent}, false)" class="${btn}">${MBX.asSent ? 'Show as plain text' : 'Show as it was sent'}</button>
+            ${MBX.asSent && !MBX.pictures ? `<button onclick="mbxAsSent(true, true)" class="${btn}">Load pictures</button>` : ''}
+        </div>
+        ${MBX.asSent && !MBX.pictures ? `<p class="mt-1 text-xs text-zinc-400">Pictures are held back because loading them can tell the sender you opened the email.</p>` : ''}` : ''}
+        ${(m.attachmentList || []).length ? `<div class="mt-4">
+            <p class="text-sm font-semibold text-white mb-2">Files</p>
+            <ul id="mbx-files" class="space-y-1">${(MBX.files || m.attachmentList).map(f => `<li class="text-sm text-zinc-200">${f.url ? `<a href="${mbxEsc(f.url)}" target="_blank" rel="noopener noreferrer" class="text-cyan-300 underline">${mbxEsc(f.filename)}</a>` : mbxEsc(f.filename)} <span class="text-zinc-400">${mbxSize(f.size)}</span></li>`).join('')}</ul>
+            ${MBX.files ? `<p class="mt-1 text-xs text-zinc-400">These links work for one hour. Only open files from people you know.</p>` : `<button onclick="mbxFiles()" class="mt-2 ${btn}">Get download links</button>`}
+        </div>` : ''}`;
+}
+
+/// Typed text, escaped, with web addresses made clickable.
+function mbxLinkify(text) {
+    return mbxEsc(text).replace(/(https?:\/\/[^\s<]+[^\s<.,;:!?)\]'"])/g, '<a href="$1" target="_blank" rel="noopener noreferrer nofollow" class="text-cyan-300 underline break-all">$1</a>');
+}
+
+function mbxAsSent(on, pictures) { MBX.asSent = !!on; MBX.pictures = !!pictures; mbxRender(); }
+
+/// The email's own HTML goes in a locked frame: no scripts, no forms, no
+/// access to this page, and nothing fetched from the internet unless
+/// pictures were asked for.
+function mbxFillFrame() {
+    const frame = document.getElementById('mbx-frame');
+    if (!frame || !MBX.msg) return;
+    const policy = `default-src 'none'; style-src 'unsafe-inline'; img-src data: ${MBX.pictures ? 'https:' : ''}; font-src data:`;
+    frame.srcdoc = `<!doctype html><html><` + `head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><base target="_blank"><style>body{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:15px;line-height:1.5;color:#111827;margin:16px;word-break:break-word}img{max-width:100%;height:auto}</style><\/head><body>${MBX.msg.html}<\/body><\/html>`;
+}
+
+async function mbxFiles() {
+    try { MBX.files = (await mbxApi('attachments', { id: MBX.msg.id })).files || []; MBX.note = ''; }
+    catch (e) { MBX.note = e.message; }
+    mbxRender();
+}
+
+async function mbxTrash() {
+    const m = MBX.msg; if (!m) return;
+    if (m.folder === 'trash' && !(await nqConfirm('Delete this email for good?\n\nIt cannot be brought back.'))) return;
+    try { const out = await mbxApi('trash', { id: m.id }); await showMailbox(); MBX.note = out.deleted ? 'Deleted.' : 'Moved to Trash.'; }
+    catch (e) { MBX.note = 'Not deleted: ' + e.message; }
+    mbxRender();
+}
+async function mbxRestore() {
+    try { const out = await mbxApi('restore', { id: MBX.msg.id }); await showMailbox(); MBX.note = 'Put back in ' + (out.folder === 'sent' ? 'Sent' : 'Inbox') + '.'; }
+    catch (e) { MBX.note = 'Not put back: ' + e.message; }
+    mbxRender();
+}
+async function mbxUnread() {
+    try { await mbxApi('markRead', { id: MBX.msg.id, read: false }); await showMailbox(); }
+    catch (e) { MBX.note = e.message; mbxRender(); }
+}
+
+// ── Writing ──────────────────────────────────────────────────────────────
+function mbxCompose(draft) {
+    MBX.draft = { id: null, to: '', cc: '', subject: '', text: '', separate: true, replyTo: null, ...(draft || {}) };
+    MBX.view = 'compose'; MBX.note = '';
+    mbxRender();
+    const first = document.getElementById(MBX.draft.to ? 'mbx-text-in' : 'mbx-to');
+    if (first) first.focus();
+}
+function mbxReply() {
+    const m = MBX.msg; if (!m) return;
+    const quoted = String(m.text || '').split('\n').map(l => '> ' + l).join('\n');
+    mbxCompose({
+        to: m.from, subject: /^re:/i.test(m.subject || '') ? m.subject : 'Re: ' + (m.subject || ''),
+        text: `\n\nOn ${mbxWhen(m.at, true)}, ${m.fromName || m.from} wrote:\n${quoted}`.slice(0, 40000),
+        replyTo: m.messageId ? { id: m.id, messageId: m.messageId } : null
+    });
+    const box = document.getElementById('mbx-text-in'); if (box) { box.focus(); box.setSelectionRange(0, 0); box.scrollTop = 0; }
+}
+function mbxAgain() { const m = MBX.msg; if (m) mbxCompose({ to: (m.to || []).join(', '), cc: (m.cc || []).join(', '), subject: m.subject, text: m.text, separate: m.separate !== false }); }
+
+function mbxComposeHtml() {
+    const d = MBX.draft, field = 'w-full bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-sm text-white placeholder-zinc-500';
+    return `
+        <form onsubmit="event.preventDefault(); mbxSend()" class="space-y-3">
+            <p class="text-sm text-zinc-300">From <span class="text-white font-semibold">${mbxEsc(MBX.address)}</span>${d.replyTo ? ' <span class="text-zinc-400">(a reply)</span>' : ''}</p>
+            <div><label for="mbx-to" class="block text-sm text-zinc-300 mb-1">To</label>
+                <input id="mbx-to" type="text" inputmode="email" autocomplete="off" autocapitalize="none" spellcheck="false" value="${mbxEsc(d.to)}" placeholder="name@example.com, another@example.com" class="${field}"></div>
+            <div><label for="mbx-cc" class="block text-sm text-zinc-300 mb-1">Cc <span class="text-zinc-400">(optional)</span></label>
+                <input id="mbx-cc" type="text" inputmode="email" autocomplete="off" autocapitalize="none" spellcheck="false" value="${mbxEsc(d.cc)}" class="${field}"></div>
+            <div><label for="mbx-subject" class="block text-sm text-zinc-300 mb-1">Subject</label>
+                <input id="mbx-subject" type="text" maxlength="200" value="${mbxEsc(d.subject)}" class="${field}"></div>
+            <div><label for="mbx-text-in" class="block text-sm text-zinc-300 mb-1">Message</label>
+                <textarea id="mbx-text-in" rows="12" maxlength="50000" class="${field} leading-relaxed">${mbxEsc(d.text)}</textarea></div>
+            <label class="flex items-start gap-2 text-sm text-zinc-300">
+                <input id="mbx-separate" type="checkbox" ${d.separate !== false ? 'checked' : ''} class="mt-1">
+                <span>Send each person their own copy, so they cannot see who else got it. <span class="text-zinc-400">Only applies with more than one person in To and nobody in Cc.</span></span>
+            </label>
+            <div class="flex flex-wrap gap-2 pt-1">
+                <button id="mbx-send" type="submit" class="px-5 py-2 bg-cyan-400 text-black text-sm font-semibold rounded-xl hover:bg-cyan-300"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i> Send</button>
+                <button type="button" onclick="mbxSaveDraft()" class="px-4 py-2 bg-zinc-800 text-zinc-200 text-sm font-semibold rounded-xl hover:bg-zinc-700">Save draft</button>
+                <button type="button" onclick="mbxDiscard()" class="px-4 py-2 bg-zinc-800 text-red-300 text-sm font-semibold rounded-xl hover:bg-zinc-700">${d.id ? 'Delete draft' : 'Discard'}</button>
+            </div>
+            <p class="text-xs text-zinc-400">Sent as plain text with clickable links. Replies come back to this mailbox.</p>
+        </form>`;
+}
+
+/// What is in the form right now, kept on MBX.draft so a re-render loses nothing.
+function mbxReadForm() {
+    const v = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+    const sep = document.getElementById('mbx-separate');
+    Object.assign(MBX.draft, { to: v('mbx-to'), cc: v('mbx-cc'), subject: v('mbx-subject'), text: v('mbx-text-in'), separate: sep ? sep.checked : true });
+    return MBX.draft;
+}
+const mbxAddresses = s => String(s || '').split(/[,;\n]+/).map(a => a.trim()).filter(Boolean);
+
+async function mbxSaveDraft() {
+    const d = mbxReadForm();
+    if (!d.to.trim() && !d.subject.trim() && !d.text.trim()) { MBX.note = 'There is nothing to save yet.'; return mbxRender(); }
+    try { d.id = (await mbxApi('saveDraft', d)).id; MBX.note = 'Draft saved ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + '.'; }
+    catch (e) { MBX.note = 'Draft not saved: ' + e.message; }
+    mbxRender();
+}
+
+async function mbxDiscard() {
+    const d = mbxReadForm();
+    if ((d.id || d.text.trim()) && !(await nqConfirm(d.id ? 'Delete this draft?' : 'Discard this email?\n\nWhat you typed will be lost.'))) return;
+    try { if (d.id) await mbxApi('trash', { id: d.id }); } catch (e) {}
+    showMailbox(d.id ? 'drafts' : MBX.folder);
+}
+
+async function mbxSend() {
+    if (MBX.busy) return;
+    const d = mbxReadForm(), to = mbxAddresses(d.to), cc = mbxAddresses(d.cc);
+    if (!to.length) { MBX.note = 'Add at least one person to send to.'; return mbxRender(); }
+    if (!d.subject.trim()) { MBX.note = 'Add a subject.'; return mbxRender(); }
+    if (d.text.trim().length < 2) { MBX.note = 'The message is empty.'; return mbxRender(); }
+    const separate = d.separate && to.length > 1 && !cc.length;
+    const who = to.length + cc.length === 1 ? to[0] : `${to.length + cc.length} people`;
+    if (!(await nqConfirm(`Send this email to ${who}?\n\n${to.concat(cc).join('\n')}\n\n${separate ? 'Each person gets their own copy.' : to.length + cc.length > 1 ? 'Everyone will see who else it was sent to.' : 'It goes from ' + MBX.address + '.'}`))) return;
+    MBX.busy = true;
+    const btn = document.getElementById('mbx-send'); if (btn) { btn.disabled = true; btn.textContent = 'Sending...'; }
+    try {
+        const out = await mbxApi('send', { draftId: d.id, to: d.to, cc: d.cc, subject: d.subject, text: d.text, separate: d.separate, replyTo: d.replyTo });
+        MBX.busy = false;
+        await showMailbox('sent');
+        MBX.note = (out.failed || []).length ? `Sent to ${out.sent}. Not delivered to: ${out.failed.map(f => f.to).join(', ')}.` : 'Sent.';
+    } catch (e) { MBX.busy = false; MBX.note = 'Not sent: ' + e.message; }
+    mbxRender();
+}
+
 // ── Report ───────────────────────────────────────────────────────────────
 // A report goes to the support queue the admin already works from, as a
 // ticket in the "content-report" category.
@@ -22484,6 +22807,304 @@ async function showCompanyAnalytics(companyId) {
 }
 
 /// The same list, shaped like a query result, for code written against one.
+// ====================== WHICH ESCROW CONTRACT ======================
+// New bounties lock their USDC in NQVateEscrowV4. Bounties accepted before it
+// stay on V3 until they finish, so every escrow call asks here which contract
+// a bounty is on and what its escrow id is there.
+//
+// ▼ Paste the NQVateEscrowV4 address here after deploying it. While this is
+//   all zeros the site keeps using V3 for everything.
+const ESCROW_V4_ADDRESS = '0x0000000000000000000000000000000000000000';
+const ESCROW_ZERO_ID = '0x' + '0'.repeat(64);
+const ESCROW_CREATED_TOPIC = ethers.utils.id('EscrowCreated(bytes32,bytes32,address,address,uint256,uint64)');
+const escrowIdLooksRight = v => /^0x[0-9a-fA-F]{64}$/.test(String(v || '')) && v !== ESCROW_ZERO_ID;
+
+function escrowV4Live() { return /^0x[0-9a-fA-F]{40}$/.test(ESCROW_V4_ADDRESS) && !/^0x0{40}$/.test(ESCROW_V4_ADDRESS); }
+/// The contract a bounty accepted today is created on.
+function escrowNewAddress() { return escrowV4Live() ? ESCROW_V4_ADDRESS : ESCROW_CONTRACT_ADDRESS; }
+function escrowIsV4(project) {
+    return escrowV4Live() && String((project && project.escrowContractAddress) || '').toLowerCase() === ESCROW_V4_ADDRESS.toLowerCase();
+}
+
+/// The id of the escrow a transaction created, read from its receipt.
+async function escrowIdFromTx(txHash, tries) {
+    const reader = new ethers.providers.JsonRpcProvider(ARBITRUM_RPC);
+    for (let i = 0; i < (tries || 1); i++) {
+        try {
+            const receipt = await reader.getTransactionReceipt(txHash);
+            const log = receipt && receipt.logs.find(l => l.address.toLowerCase() === ESCROW_V4_ADDRESS.toLowerCase() && l.topics[0] === ESCROW_CREATED_TOPIC);
+            if (log) return log.topics[1];
+        } catch (e) { /* try again */ }
+        if (i < (tries || 1) - 1) await new Promise(r => setTimeout(r, 1500));
+    }
+    return null;
+}
+
+/// { contract, escrowId, v4 } for a bounty. escrowId is all zeros when the
+/// bounty has no USDC escrow, as the V3 lookup always returned.
+///
+/// On V4 the id is kept on the bounty record. It is only used if the chain
+/// agrees that escrow belongs to this bounty: the contract's own index for
+/// (this bounty, that escrow's poster) must point back at it.
+async function escrowLookup(projectId, signerOrProvider, project) {
+    if (!project) { const d = await db.collection('subprojects').doc(projectId).get(); project = d.exists ? d.data() : {}; }
+    const v4 = escrowIsV4(project);
+    const contract = new ethers.Contract(v4 ? ESCROW_V4_ADDRESS : ESCROW_CONTRACT_ADDRESS, ESCROW_ABI, signerOrProvider);
+    if (!v4) return { contract, v4, escrowId: await contract.projectToEscrow(ethers.utils.keccak256(ethers.utils.toUtf8Bytes(projectId))) };
+    let claimed = project.escrowId;
+    if (!escrowIdLooksRight(claimed) && project.escrowTxHash) claimed = await escrowIdFromTx(project.escrowTxHash, 1);
+    if (!escrowIdLooksRight(claimed)) return { contract, v4, escrowId: ESCROW_ZERO_ID };
+    const rec = await contract.escrows(claimed);
+    if (rec.createdAt.toString() === '0') return { contract, v4, escrowId: ESCROW_ZERO_ID };
+    const indexed = await contract.escrowIdOf(projectId, rec.poster);
+    return { contract, v4, escrowId: indexed.toLowerCase() === String(claimed).toLowerCase() ? claimed : ESCROW_ZERO_ID };
+}
+
+/// Send submitted work back on-chain (V4). Clears the 7-day auto-release
+/// clock and gives the builder at least a week. Returns { ok } or { ok: false, msg }.
+async function escrowRequestChangesOnChain(projectId, project) {
+    if (!escrowIsV4(project)) return { ok: true };
+    if (!connectedAddress || !signer) return { ok: false, msg: 'Connect your wallet first. Asking for changes is recorded on the escrow, so the builder cannot claim payment while they make them.' };
+    try {
+        const { contract, escrowId } = await escrowLookup(projectId, signer, project);
+        if (escrowId === ESCROW_ZERO_ID) return { ok: true };
+        const rec = await contract.escrows(escrowId);
+        if (rec.status === 0) return { ok: true };                    // never marked submitted on-chain: nothing to send back
+        if (rec.status !== 1) return { ok: false, msg: 'This escrow is already settled or in dispute.' };
+        const tx = await contract.requestChanges(escrowId);
+        await confirmTx(tx);
+        return { ok: true, txHash: tx.hash };
+    } catch (e) {
+        const m = e.message || '';
+        return { ok: false, msg: m.includes('user rejected') || e.code === 4001 ? 'Transaction cancelled. Your feedback was not sent.' : 'Could not record the change request on the escrow: ' + m };
+    }
+}
+
+// ── Equity-only bounties: taking the equity back, and disputes ──────────
+const EQ_GRACE = 3 * 86400, EQ_REVISION = 7 * 86400;
+/// Mirrors the server's rule (api/_escrow.js, equityReleaseAllowed) so the
+/// button only shows when the server will agree. The server decides.
+function equityReclaimState(p) {
+    if (!p || p.status !== 'in-progress' || !p.equityReserved || p.equityTransferred) return { ok: false };
+    if (p.disputeFiled && !p.disputeResolved) return { ok: false };
+    const subs = Array.isArray(p.submissions) ? p.submissions : [];
+    if (subs.some(s => s && (s.status === 'pending' || s.status === 'approved' || s.status === 'accepted'))) return { ok: false };
+    const due = bountyDueTs(p);
+    if (!due) return { ok: false };
+    const lastAsk = subs.reduce((m, s) => Math.max(m, s && s.status === 'changes-requested' ? nqvSecs(s.feedbackAt) : 0), 0);
+    const opens = Math.max(due, lastAsk ? lastAsk + EQ_REVISION : 0) + EQ_GRACE;
+    return { ok: Date.now() / 1000 >= opens, opens };
+}
+/// What both sides of an equity-only bounty in progress can do about it.
+function equityOnlyActionsHtml(projectId, p) {
+    const me = currentUser && currentUser.uid;
+    const isPoster = !!me && (p.posterUid === me || p.ownerUid === me), isWorker = !!me && p.acceptedBidderUid === me;
+    if (p.status !== 'in-progress' || (!isPoster && !isWorker) || p.disputeFiled) return '';
+    let html = '';
+    if (isPoster) {
+        const st = equityReclaimState(p);
+        if (st.ok) html += `<button onclick="reclaimEquity('${projectId}')" class="w-full py-4 bg-amber-500 text-black font-semibold rounded-3xl mt-3"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i> Take back the reserved equity (due date passed)</button>`;
+        else if (st.opens) html += `<p class="text-xs text-zinc-400 mt-3">If no work is delivered, you can take the reserved equity back from ${extDate(st.opens)}.</p>`;
+    }
+    html += `<button onclick="fileProjectDispute('${projectId}')" class="w-full py-4 border border-red-500/50 text-red-400 hover:bg-red-500/10 font-medium rounded-3xl mt-3"><i class="fa-solid fa-scale-balanced" aria-hidden="true"></i> File Dispute. Claude Arbitrates (${NQV8_FEE.DISPUTE.toLocaleString()} NQV8)</button>`;
+    return html;
+}
+async function reclaimEquity(projectId) {
+    if (!(await nqConfirm('Take back the reserved equity?\n\nThe due date has passed with no work waiting for your answer. The equity returns to your available balance and this bounty is closed.'))) return;
+    try {
+        const p = await extFresh(projectId);
+        if (!p || !p.companyId) return alert('This bounty has no equity reserved.');
+        const resp = await fetch('/api/equity-release', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await authToken()}` },
+            body: JSON.stringify({ companyId: p.companyId, bountyId: projectId, reason: 'due date passed with no work delivered' })
+        });
+        const out = await resp.json().catch(() => ({}));
+        if (!resp.ok || !out.success) return alert(out.error === 'PLATFORM_GAS_ERROR' ? 'NQVate could not process this right now. Please try again shortly.' : (out.error || 'The equity could not be released.'));
+        await db.collection('subprojects').doc(projectId).update({
+            status: 'refunded', refundedAt: firebase.firestore.FieldValue.serverTimestamp(),
+            equityReserved: false, equityReleased: true, equityReleaseTxHash: out.txHash || null
+        });
+        createNotification(p.acceptedBidderUid, 'equity_released', `The equity reserved for "${p.title}" was returned to the founder. The due date passed with no work delivered.`, { projectId }).catch(() => {});
+        alert('The equity is back in your available balance.');
+        hideProjectDetailModal();
+        loadMarketplace();
+    } catch (e) { alert('Could not take the equity back: ' + (e.message || e)); }
+}
+
+// ====================== MORE TIME ON A BOUNTY ======================
+// The builder on a bounty in progress can ask for more time; the person who
+// posted it accepts or declines. An accepted request moves the due date.
+//
+// The escrow contract's own deadline is fixed when the escrow is created and
+// cannot be moved, so the new date is kept on the bounty (extendedDeadlineTs)
+// and honoured by the site and by the automatic refund job. Only the poster
+// can write that field: the database lets the builder write the request and
+// nothing else.
+const EXT_CHOICES = [{ days: 3, label: '3 days' }, { days: 7, label: '1 week' }, { days: 14, label: '2 weeks' }, { days: 30, label: '1 month' }];
+const EXT_REFUND_GRACE = 3 * 86400;        // the escrow's own wait after a deadline before a refund opens
+const extLabel = days => (EXT_CHOICES.find(c => c.days === Number(days)) || { label: Number(days) + ' days' }).label;
+const extDate = ts => new Date(ts * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
+/// When the work is due, in seconds: the extended date if one was granted,
+/// otherwise the date set when the bid was accepted.
+function bountyDueTs(p) {
+    if (!p) return 0;
+    const ext = Number(p.extendedDeadlineTs) || 0, set = Number(p.deadlineTs) || 0;
+    if (ext || set) return Math.max(ext, set);
+    const from = nqvSecs(p.acceptedAt || p.deadlineSetAt);
+    return from ? from + timeframeDays(p.deadline || '1week') * 86400 : 0;
+}
+/// True while an accepted extension still holds off the poster's refund.
+function extHoldsRefund(p) {
+    const ext = Number(p && p.extendedDeadlineTs) || 0;
+    return !!ext && Date.now() / 1000 < ext + EXT_REFUND_GRACE;
+}
+const extPending = p => p && p.extensionRequest && p.extensionRequest.status === 'pending' ? p.extensionRequest : null;
+
+/// The due date and the more-time controls, drawn inside a bounty in progress.
+function extensionHtml(projectId, p) {
+    if (!p || p.status !== 'in-progress') return '';
+    const me = currentUser && currentUser.uid;
+    const isPoster = !!me && (p.posterUid === me || p.ownerUid === me), isWorker = !!me && p.acceptedBidderUid === me;
+    const due = bountyDueTs(p), req = extPending(p), log = Array.isArray(p.extensionLog) ? p.extensionLog : [], last = log[log.length - 1];
+    const overdue = due && Date.now() / 1000 > due;
+    let html = due ? `<p class="text-sm mt-2 ${overdue ? 'text-amber-300' : 'text-zinc-400'}">Due ${extDate(due)}${overdue ? ' (passed)' : ''}${p.extensionDays ? ` <span class="text-zinc-400">· extended by ${Number(p.extensionDays)} days</span>` : ''}</p>`
+        : (p.deadline ? `<p class="text-sm text-zinc-400 mt-2">Deadline: ${ecoEsc(timeframeLabel(p.deadline))}</p>` : '');
+    if (!isPoster && !isWorker) return html;
+    if (req) {
+        const would = extDate(Math.max(due, Math.floor(Date.now() / 1000)) + Number(req.days) * 86400);
+        html += `<div class="mt-4 p-4 rounded-2xl bg-amber-400/10 border border-amber-400/30">
+            <p class="text-sm font-semibold text-amber-200">${isPoster ? '@' + ecoEsc(req.byUsername || 'The builder') + ' has asked for ' + ecoEsc(extLabel(req.days)) + ' more' : 'You asked for ' + ecoEsc(extLabel(req.days)) + ' more'}</p>
+            <p class="text-sm text-zinc-200 mt-1 break-words">${ecoEsc(req.reason || '')}</p>
+            <p class="text-xs text-zinc-400 mt-2">${isPoster ? 'If you accept, the work is due ' + would + '.' : 'Waiting for the poster to answer. If they accept, the work is due ' + would + '.'}</p>
+            <div class="flex flex-wrap gap-2 mt-3">${isPoster
+                ? `<button onclick="extDecide('${projectId}', true)" class="px-4 py-2 bg-white text-black rounded-xl text-sm font-semibold">Accept</button>
+                   <button onclick="extDecide('${projectId}', false)" class="px-4 py-2 border border-zinc-600 rounded-xl text-sm hover:bg-zinc-800">Decline</button>`
+                : `<button onclick="extWithdraw('${projectId}')" class="px-4 py-2 border border-zinc-600 rounded-xl text-sm hover:bg-zinc-800">Withdraw request</button>`}</div>
+        </div>`;
+    } else {
+        if (last) html += `<p class="text-xs text-zinc-400 mt-2">Last request: ${ecoEsc(extLabel(last.days))}, ${last.status === 'accepted' ? 'accepted' : 'declined'}${last.decidedAt ? ' on ' + extDate(Math.floor(last.decidedAt / 1000)) : ''}${last.note ? '. ' + ecoEsc(last.note) : ''}</p>`;
+        if (isWorker && !p.disputeFiled) html += `<button onclick="extAskOpen('${projectId}')" class="mt-3 px-4 py-2 border border-zinc-600 rounded-xl text-sm hover:bg-zinc-800"><i class="fa-solid fa-clock" aria-hidden="true"></i> Request more time</button>`;
+    }
+    return html;
+}
+
+async function extFresh(projectId) {
+    const d = await db.collection('subprojects').doc(projectId).get();
+    return d.exists ? d.data() : null;
+}
+async function extRedraw(projectId) {
+    const p = await extFresh(projectId);
+    if (p && typeof currentProjectId !== 'undefined' && currentProjectId === projectId) showProjectDetail(projectId, p);
+}
+
+/// The builder's form.
+function extAskOpen(projectId) {
+    const p = currentProject, due = bountyDueTs(p);
+    window._extDue = Math.max(due, Math.floor(Date.now() / 1000));
+    nqvSheet(`<h2 class="text-xl font-bold mb-1">Request more time</h2>
+        <p class="text-sm text-zinc-400 mb-5">The poster decides. Until they accept, the due date stays as it is${due ? ' (' + extDate(due) + ')' : ''}.</p>
+        <label for="ext-days" class="block text-sm font-medium mb-1">How much more time</label>
+        <select id="ext-days" onchange="extAskPreview()" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm outline-none mb-1">${EXT_CHOICES.map(c => `<option value="${c.days}"${c.days === 7 ? ' selected' : ''}>${c.label}</option>`).join('')}</select>
+        <p id="ext-preview" class="text-xs text-zinc-400 mb-4"></p>
+        <label for="ext-reason" class="block text-sm font-medium mb-1">Why you need it</label>
+        <textarea id="ext-reason" rows="4" maxlength="500" placeholder="What is taking longer than planned, and what will be done by the new date." class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm outline-none mb-2"></textarea>
+        <p id="ext-error" class="hidden text-sm text-red-300 mb-2"></p>
+        <div class="flex gap-3 mt-3">
+            <button onclick="nqvSheetClose()" class="flex-1 py-3 border border-zinc-700 rounded-2xl text-sm font-medium">Cancel</button>
+            <button id="ext-send" onclick="extAskSend('${projectId}')" class="flex-1 py-3 bg-white text-black rounded-2xl text-sm font-semibold hover:bg-cyan-400 transition-colors">Send request</button>
+        </div>`);
+    extAskPreview();
+}
+function extAskPreview() {
+    const sel = document.getElementById('ext-days'), out = document.getElementById('ext-preview');
+    if (sel && out) out.textContent = 'If accepted today, the work would be due ' + extDate(window._extDue + Number(sel.value) * 86400) + '.';
+}
+async function extAskSend(projectId) {
+    const err = m => { const e = document.getElementById('ext-error'); if (e) { e.textContent = m; e.classList.remove('hidden'); } };
+    const days = Number(document.getElementById('ext-days').value), reason = document.getElementById('ext-reason').value.trim();
+    if (!EXT_CHOICES.some(c => c.days === days)) return err('Choose how much more time you need.');
+    if (reason.length < 10) return err('Say why you need the time, in a sentence or two.');
+    const btn = document.getElementById('ext-send');
+    if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
+    try {
+        const p = await extFresh(projectId);
+        if (!p || p.status !== 'in-progress' || p.acceptedBidderUid !== currentUser.uid) throw new Error('This bounty is no longer in progress with you.');
+        if (extPending(p)) throw new Error('You already have a request waiting for an answer.');
+        await db.collection('subprojects').doc(projectId).update({ extensionRequest: {
+            status: 'pending', days, reason: reason.slice(0, 500), byUid: currentUser.uid, byUsername: currentUser.username || '', at: Date.now()
+        } });
+        const to = p.posterUid || p.ownerUid;
+        createNotification(to, 'extension_requested', `@${currentUser.username} asked for ${extLabel(days)} more on "${p.title}"`, { projectId }).catch(() => {});
+        sendEmail('extension_requested', to, { builderUsername: currentUser.username || '', postingTitle: p.title || '', extra: extLabel(days), reason: reason.slice(0, 500) });
+        nqvSheetClose();
+        await extRedraw(projectId);
+    } catch (e) {
+        if (btn) { btn.disabled = false; btn.textContent = 'Send request'; }
+        err(e.message || 'Could not send the request.');
+    }
+}
+async function extWithdraw(projectId) {
+    if (!(await nqConfirm('Withdraw your request for more time?'))) return;
+    try {
+        const p = await extFresh(projectId), req = extPending(p);
+        if (!req || req.byUid !== currentUser.uid) return extRedraw(projectId);
+        await db.collection('subprojects').doc(projectId).update({ extensionRequest: Object.assign({}, req, { status: 'withdrawn', decidedAt: Date.now() }) });
+        await extRedraw(projectId);
+    } catch (e) { alert('Could not withdraw the request: ' + e.message); }
+}
+
+/// The poster's answer. Accepting moves the due date; declining leaves it.
+async function extDecide(projectId, accept) {
+    try {
+        const p = await extFresh(projectId), req = extPending(p), me = currentUser && currentUser.uid;
+        if (!p || !req) return extRedraw(projectId);
+        if (p.posterUid !== me && p.ownerUid !== me) return alert('Only the person who posted this bounty can answer the request.');
+        const days = Number(req.days);
+        if (!EXT_CHOICES.some(c => c.days === days)) return alert('This request is not valid. Ask the builder to send it again.');
+        const nowSecs = Math.floor(Date.now() / 1000);
+        let newTs = Math.max(bountyDueTs(p), nowSecs) + days * 86400;
+        // On the V4 escrow the new date is written to the contract by the
+        // poster's own wallet, so it binds: no refund is possible before it.
+        let chain = null;
+        if (accept && escrowIsV4(p)) {
+            if (!connectedAddress || !signer) return alert('Connect your wallet first. Giving more time is recorded on the escrow, so it needs your wallet to confirm it.');
+            const found = await escrowLookup(projectId, signer, p);
+            if (found.escrowId !== ESCROW_ZERO_ID) {
+                const rec = await found.contract.escrows(found.escrowId);
+                if (rec.status !== 0 && rec.status !== 1) return alert('This escrow is already settled or in dispute, so its deadline cannot be moved.');
+                newTs = Math.max(Number(rec.deadline), bountyDueTs(p), nowSecs) + days * 86400;
+                chain = found;
+            }
+        }
+        let note = '';
+        if (accept) {
+            if (!(await nqConfirm(`Give ${extLabel(days)} more?\n\nThe work becomes due ${extDate(newTs)}. Until then you will not be offered a refund for a missed deadline, and the automatic refund waits for the new date.${chain ? ' Your wallet will ask you to confirm, which makes the new date binding on the escrow.' : ''}`))) return;
+        } else {
+            const answer = await nqPrompt('Decline the request?\n\nThe due date stays as it is. You can add a short note for the builder (optional).', '');
+            if (answer === null || answer === false) return;
+            note = String(answer || '').trim().slice(0, 300);
+        }
+        const decided = Object.assign({}, req, { status: accept ? 'accepted' : 'rejected', decidedAt: Date.now(), decidedByUid: me, note });
+        if (accept) decided.newDeadlineTs = newTs;
+        const log = (Array.isArray(p.extensionLog) ? p.extensionLog : []).concat([decided]).slice(-20);
+        const change = { extensionRequest: decided, extensionLog: log };
+        if (accept) { change.extendedDeadlineTs = newTs; change.extensionDays = (Number(p.extensionDays) || 0) + days; }
+        if (chain) {
+            const tx = await chain.contract.extendDeadline(chain.escrowId, newTs);
+            await confirmTx(tx);
+            change.extensionTxHash = tx.hash || null;
+        }
+        await db.collection('subprojects').doc(projectId).update(change);
+        createNotification(req.byUid, 'extension_decided', accept
+            ? `@${currentUser.username} gave you ${extLabel(days)} more on "${p.title}". It is now due ${extDate(newTs)}.`
+            : `@${currentUser.username} declined your request for more time on "${p.title}".${note ? ' ' + note : ''}`, { projectId }).catch(() => {});
+        sendEmail('extension_decided', req.byUid, { posterUsername: currentUser.username || '', postingTitle: p.title || '', extra: extLabel(days), decision: accept ? 'accepted' : 'declined', newDue: accept ? extDate(newTs) : '', note });
+        await extRedraw(projectId);
+    } catch (e) { alert((e.message || '').includes('user rejected') || e.code === 4001 ? 'Transaction cancelled. Nothing was changed.' : 'Could not save your answer: ' + e.message); }
+}
+
 // ====================== PRODUCT DEVELOPMENT GUIDE ======================
 // The thirteen stages of building a product company, the same for every
 // product. A founder can read it, or fill it in for one of their products:
