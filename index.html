@@ -2402,6 +2402,20 @@
         </div>
     </div>
 
+    <!-- Arbitration panel (coming soon) -->
+    <div id="tok-arbitration" class="bg-zinc-900 rounded-3xl p-8 mb-6">
+        <div class="flex flex-wrap items-center gap-3 mb-4">
+            <h2 class="text-xl font-semibold">The Arbitration Panel</h2>
+            <span class="px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-xs font-semibold">Coming soon</span>
+        </div>
+        <div class="space-y-4 text-zinc-400 text-sm leading-relaxed">
+            <p>Every marketplace needs a way to settle disagreements. Most do it with a support desk that the company controls. NQVate does not hold anyone's funds and does not take sides, so disputes are settled by a neutral arbitrator and carried out by the escrow contract. Today that arbitrator is Claude, an AI model.</p>
+            <p>The plan is to hand that job to the network. Members who stake NQV8 and have a record of completed work will be eligible to sit on an arbitration panel. When a dispute is filed, a panel is drawn at random, reviews the evidence from both sides, and votes on how the escrow is split. The filing fee, paid in NQV8, goes to the panelists who did the review.</p>
+            <p>This is the role validators play on a blockchain, applied to work: people with something at stake confirm what really happened, and they are paid by the network for doing it. It is also why NQV8 is needed. Staking is how a member qualifies to serve, the fee is paid in NQV8, and the fee is what rewards the panel.</p>
+        </div>
+        <button type="button" onclick="showArbitrationInfo()" class="mt-5 px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-sm font-semibold text-white"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> How the panel will work</button>
+    </div>
+
     <!-- Stats cards -->
     <div class="grid grid-cols-1 gap-6 mb-10">
         <div class="bg-zinc-900 rounded-3xl p-6">
@@ -16876,7 +16890,7 @@ async function fileProjectDispute(projectId) {
         return alert(`You need ${disputeNQV8Amount} NQV8 to file a dispute.\nYour balance: ${nqv8Bal.toLocaleString(undefined,{maximumFractionDigits:4})} NQV8\n\nBuy NQV8 from the Treasury on the Tokenomics page.`);
     }
 
-    if (!await nqConfirm(`File a Dispute\n\nHow it works:\n• Claude AI reviews all evidence immediately\n• Claude issues a binding ruling — no human review\n• Funds are split on-chain automatically\n• There is no appeals process\n\nNQVate is NOT a party to this dispute. Claude acts as sole arbitrator.\n\nFee: ${disputeNQV8Amount} NQV8 (non-refundable, even if you lose)\n\nContinue?`)) return;
+    if (!await nqConfirm(`File a Dispute\n\nHow it works:\n• Claude AI reviews all evidence immediately\n• Claude issues a binding ruling — no human review\n• Funds are split on-chain automatically\n• There is no appeals process\n\nNQVate is NOT a party to this dispute. Claude acts as sole arbitrator.\n\nFee: ${disputeNQV8Amount} NQV8 (non-refundable, even if you lose)\n\nComing soon: a panel of NQVate members will decide disputes. Until then, Claude decides.\n\nContinue?`)) return;
 
     try {
         const _dp = (await db.collection("subprojects").doc(projectId).get()).data() || {};
@@ -17020,12 +17034,14 @@ async function loadEscrowActions(projectId, project) {
                 html += `<button onclick="acceptSubmission(0)" class="w-full py-4 bg-emerald-500 hover:bg-emerald-600 text-black font-semibold rounded-3xl mb-3"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Accept & Release Funds from Escrow</button>`;
             }
             html += `<button onclick="fileProjectDispute('${projectId}')" class="w-full py-4 border border-red-500/50 text-red-400 hover:bg-red-500/10 font-medium rounded-3xl"><i class="fa-solid fa-scale-balanced" aria-hidden="true"></i> File Dispute — Claude Arbitrates (1,000 NQV8)</button>`;
+            html += arbSoonChip();
         }
 
         if (isWorker && status === 'Submitted') {
             const canRelease = await escrowReadOnly.canAutoRelease(escrowId);
             if (canRelease) html += `<button onclick="claimAutoReleaseEscrow('${projectId}')" class="w-full py-4 bg-cyan-500 text-black font-semibold rounded-3xl mt-3"><i class="fa-solid fa-clock" aria-hidden="true"></i> Claim Auto-Release (7 days elapsed)</button>`;
             html += `<button onclick="fileProjectDispute('${projectId}')" class="w-full py-4 border border-red-500/50 text-red-400 hover:bg-red-500/10 font-medium rounded-3xl"><i class="fa-solid fa-scale-balanced" aria-hidden="true"></i> File Dispute — Claude Arbitrates (1,000 NQV8)</button>`;
+            html += arbSoonChip();
         }
 
         if (isPoster && status === 'Active') {
@@ -17042,7 +17058,7 @@ async function loadEscrowActions(projectId, project) {
                 <p class="text-red-400 font-semibold text-sm">Dispute In Progress</p>
                 <p class="text-zinc-400 text-xs mt-2">Claude AI is reviewing all evidence and will issue a binding ruling automatically. Funds will be split on-chain with no human involvement. Both parties will be notified when resolved.</p>
                 <p class="text-zinc-500 text-xs mt-2">NQVate is not a party to this dispute. Claude acts as sole arbitrator with no appeals process.</p>
-            </div>`;
+            </div>${arbSoonChip()}`;
         }
         }
 
@@ -21956,6 +21972,52 @@ function nqvSheet(html, wide) {
 }
 function nqvSheetClose() { const m = document.getElementById('nqv-sheet-modal'); if (m) m.classList.add('hidden'); }
 
+// ====================== ARBITRATION PANEL (COMING SOON) ======================
+// Today Claude decides disputes. The plan is for a panel of NQVate members to
+// take that over. This is the one place that explains it; the dispute screens
+// and the Tokenomics page both open it.
+function arbSoonChip() {
+    return `<button type="button" onclick="showArbitrationInfo()" class="mt-2 w-full flex items-center justify-center gap-2 px-3 py-2 rounded-2xl border border-zinc-700 text-xs text-zinc-300 hover:bg-zinc-800"><i class="fa-solid fa-circle-info" aria-hidden="true"></i><span><span class="font-semibold text-cyan-300">Coming soon:</span> disputes decided by a panel of NQVate members</span></button>`;
+}
+
+function showArbitrationInfo() {
+    const fee = (typeof NQV8_FEE !== 'undefined' && NQV8_FEE.DISPUTE ? NQV8_FEE.DISPUTE : 1000).toLocaleString();
+    const step = (n, title, text) => `<li class="flex gap-3"><span class="shrink-0 w-7 h-7 rounded-full bg-zinc-800 text-cyan-300 text-sm font-semibold flex items-center justify-center" aria-hidden="true">${n}</span><div><p class="text-sm font-semibold text-white">${title}</p><p class="text-sm text-zinc-400 leading-relaxed">${text}</p></div></li>`;
+    nqvSheet(`
+        <div id="arb-info">
+            <span class="inline-block px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-xs font-semibold">Coming soon</span>
+            <h3 class="text-xl font-bold text-white mt-2">The Arbitration Panel</h3>
+            <p class="text-sm text-zinc-400 leading-relaxed mt-2">When a founder and a builder cannot agree, someone neutral has to decide how the escrow is split. NQVate is never that someone, and never holds the funds.</p>
+
+            <div class="mt-5 grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div class="rounded-2xl border border-zinc-700 p-4">
+                    <p class="text-xs font-semibold text-zinc-300">Today</p>
+                    <p class="text-sm font-semibold text-white mt-1">Claude decides</p>
+                    <p class="text-sm text-zinc-400 leading-relaxed mt-1">Claude, an AI model, reads the brief, the submitted work and both sides' statements, then issues a ruling. The smart contract carries it out. The fee to file is ${fee} NQV8.</p>
+                </div>
+                <div class="rounded-2xl border border-cyan-500/20 bg-cyan-500/10 p-4">
+                    <p class="text-xs font-semibold text-cyan-300">Planned</p>
+                    <p class="text-sm font-semibold text-white mt-1">Members decide</p>
+                    <p class="text-sm text-zinc-300 leading-relaxed mt-1">A panel of experienced NQVate members reviews the same evidence and votes. They are the network's validators, and they are paid in NQV8 for the work.</p>
+                </div>
+            </div>
+
+            <h4 class="text-sm font-semibold text-white mt-6 mb-3">How the panel will work</h4>
+            <ol class="space-y-4">
+                ${step(1, 'A dispute is filed', 'Either side files and pays the fee in NQV8, the same as today. The escrow is frozen until there is a ruling.')}
+                ${step(2, 'A panel is drawn', 'Panelists are picked at random from members who have staked NQV8 and have a record of completed work on NQVate. Nobody connected to the bounty or the company can sit on it.')}
+                ${step(3, 'Each panelist reviews and votes', 'They see the brief, the work that was delivered and what each side says about it. Each votes on their own, without seeing the other votes.')}
+                ${step(4, 'The contract carries out the result', 'The panel\'s decision sets how the escrow is split, and the smart contract pays it out. Nobody at NQVate can change it.')}
+                ${step(5, 'Panelists are paid in NQV8', 'The filing fee goes to the panelists who did the review. A panelist who does not vote, or who hides a conflict, loses their seat.')}
+            </ol>
+
+            <h4 class="text-sm font-semibold text-white mt-6 mb-2">Why this needs NQV8</h4>
+            <p class="text-sm text-zinc-400 leading-relaxed">A fair panel needs people with something at stake in getting it right. Staking NQV8 is how a member qualifies to serve, the filing fee is paid in NQV8, and that fee is what pays the panel. The token is what lets the network settle its own disputes without a company in the middle.</p>
+
+            <p class="text-xs text-zinc-400 leading-relaxed mt-5">Until the panel launches, every dispute is decided by Claude as described above. The panel's rules may change before launch, and they will be published here first.</p>
+        </div>`, true);
+}
+
 // ====================== FOUNDER MAILBOX ======================
 // jim@nqvate.com, read and written here and nowhere else. The mail itself
 // lives on the server (the `mailbox` collection, which no browser can read
@@ -22907,6 +22969,7 @@ function equityOnlyActionsHtml(projectId, p) {
         else if (st.opens) html += `<p class="text-xs text-zinc-400 mt-3">If no work is delivered, you can take the reserved equity back from ${extDate(st.opens)}.</p>`;
     }
     html += `<button onclick="fileProjectDispute('${projectId}')" class="w-full py-4 border border-red-500/50 text-red-400 hover:bg-red-500/10 font-medium rounded-3xl mt-3"><i class="fa-solid fa-scale-balanced" aria-hidden="true"></i> File Dispute. Claude Arbitrates (${NQV8_FEE.DISPUTE.toLocaleString()} NQV8)</button>`;
+    html += arbSoonChip();
     return html;
 }
 async function reclaimEquity(projectId) {
