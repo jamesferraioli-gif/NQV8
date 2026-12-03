@@ -77,6 +77,13 @@
             body.nqv-printing .nqv-print-root section, body.nqv-printing .nqv-print-root tr, body.nqv-printing .nqv-print-root li { break-inside: avoid; }
             body.nqv-printing .nqv-print-root #nqv-sheet-body, body.nqv-printing .nqv-print-root #deck-content { max-width: none !important; width: auto !important; margin: 0 !important; }
         }
+    
+        /* Enterprise demo map */
+        .ent-node:focus { outline: none; }
+        .ent-node:focus-visible > circle:first-of-type { stroke: #F2A93B; stroke-width: 2; stroke-dasharray: 4 3; }
+        .ent-pulse { transform-box: fill-box; transform-origin: center; animation: entPulse 2.4s ease-in-out infinite; }
+        @keyframes entPulse { 0%, 100% { opacity: .9; transform: scale(1); } 50% { opacity: .25; transform: scale(1.25); } }
+        @media (prefers-reduced-motion: reduce) { .ent-pulse { animation: none; } }
     </style>
     <style id="nq-design">
         /* ── NQVate design layer ─────────────────────────────────────────
@@ -153,7 +160,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
-    <link rel="stylesheet" href="/public/styles.css?v=d9d80ff02a">
+    <link rel="stylesheet" href="/public/styles.css?v=9df84ba94f">
 </head>
 
 <body class="bg-black text-white min-h-screen">
@@ -164,7 +171,7 @@
 
     <!-- NAVBAR (unchanged) -->
 <nav class="bg-black border-b border-zinc-800 sticky top-0 z-50">
-        <div class="max-w-6xl xl:max-w-7xl mx-auto px-6 py-4">
+        <div class="max-w-6xl xl:max-w-7xl 2xl:max-w-[1440px] mx-auto px-6 py-4">
             <div class="flex items-center gap-4">
 
                 <!-- LEFT: Logo -->
@@ -175,18 +182,19 @@
                     <div>
                         <span class="block text-lg md:text-xl font-semibold tracking-tight leading-tight">NQVate</span>
                         <p class="text-[11px] md:text-xs text-zinc-400 leading-tight">Innovate. Incubate. Incuvate.</p>
-                        <p class="nq-tagline hidden xl:block text-[11px] text-zinc-500 leading-tight">The operating system for Founders, Builders, Investors &amp; Ideas</p>
+                        <p class="nq-tagline hidden 2xl:block text-[11px] text-zinc-500 leading-tight">The operating system for Founders, Builders, Investors &amp; Ideas</p>
                     </div>
                 </div>
 
                 <!-- CENTER: Navigation -->
-                <div class="nq-nav hidden md:flex flex-1 justify-center items-center gap-4 lg:gap-5 text-sm font-medium">
+                <div class="nq-nav hidden md:flex flex-1 justify-center items-center gap-2 xl:gap-5 text-[13px] xl:text-sm font-medium">
                     <a onclick="navigateTo('ecosystem')" class="hover:text-cyan-400 cursor-pointer whitespace-nowrap">NQVerse</a>
                     <a onclick="navigateTo('marketplace')" class="hover:text-cyan-400 cursor-pointer whitespace-nowrap">Marketplace</a>
                     <a onclick="navigateTo('tokenomics')" class="hover:text-cyan-400 cursor-pointer whitespace-nowrap">
                         NQV8 Tokenomics
                     </a>
                     <a onclick="navigateTo('studio')" class="hover:text-cyan-400 cursor-pointer">Studio</a>
+                    <a onclick="navigateTo('enterprise')" class="hover:text-cyan-400 cursor-pointer">Enterprise</a>
                     <a onclick="navigateTo('about')" class="hover:text-cyan-400 cursor-pointer">About</a>
                     <a onclick="navigateTo('advertise')" class="hover:text-cyan-400 cursor-pointer">Advertise</a>
                 </div>
@@ -268,6 +276,7 @@
     <a onclick="navigateTo('advertise'); closeMobileMenu()" class="block py-2 hover:text-cyan-400 cursor-pointer"><i class="fa-solid fa-bullhorn" aria-hidden="true"></i> Advertise</a>
     <a onclick="navigateTo('tokenomics'); closeMobileMenu()" class="block py-2 hover:text-cyan-400 cursor-pointer"><i class="fa-solid fa-coins" aria-hidden="true"></i> NQV8 Tokenomics</a>
     <a onclick="navigateTo('studio'); closeMobileMenu()" class="block py-2 hover:text-cyan-400 cursor-pointer"><i class="fa-solid fa-map" aria-hidden="true"></i> Studio</a>
+    <a onclick="navigateTo('enterprise'); closeMobileMenu()" class="block py-2 hover:text-cyan-400 cursor-pointer"><i class="fa-solid fa-building" aria-hidden="true"></i> Enterprise <span class="text-xs text-zinc-400">(coming soon)</span></a>
     <a onclick="navigateTo('about'); closeMobileMenu()" class="block py-2 hover:text-cyan-400 cursor-pointer"><i class="fa-solid fa-circle-info" aria-hidden="true"></i> About</a>
     <a onclick="viewProfile(); closeMobileMenu()" class="block py-2 hover:text-cyan-400 cursor-pointer"><i class="fa-solid fa-user" aria-hidden="true"></i> My Profile</a>
     <a onclick="closeMobileMenu(); showSupportModal()" class="block py-2 hover:text-cyan-400 cursor-pointer"><i class="fa-solid fa-ticket" aria-hidden="true"></i> Support</a>
@@ -277,7 +286,7 @@
 
     <!-- UNIVERSAL AD BANNER — shown on every page -->
     <div class="max-w-6xl mx-auto pt-4 px-4 md:px-6">
-        <p class="nq-tagline md:hidden text-xs text-cyan-400 font-medium mb-3">The operating system for Founders, Builders, Investors &amp; Ideas</p>
+        <p class="nq-tagline md:hidden xl:block 2xl:hidden text-xs text-cyan-400 font-medium mb-3">The operating system for Founders, Builders, Investors &amp; Ideas</p>
         <div id="ad-banner-global"></div>
     </div>
 
@@ -2148,6 +2157,78 @@
     </div>
 
 <!-- ADVERTISE PAGE -->
+    <!-- ====================== ENTERPRISE (coming soon demo) ====================== -->
+    <div id="enterprise-page" class="max-w-6xl mx-auto pt-6 px-4 md:px-6 pb-16 hidden">
+        <div class="flex flex-wrap items-center gap-3">
+            <h1 class="text-2xl md:text-3xl font-bold text-white">NQVate Enterprise</h1>
+            <span class="px-2 py-0.5 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-xs font-semibold">Coming soon</span>
+        </div>
+        <p class="text-zinc-300 text-base md:text-lg leading-relaxed mt-3 max-w-3xl">A private NQVerse for your whole organization. The executive office sits at the centre, departments around it, teams around them. Everyone sees the part they are allowed to see, and leadership sees where work is getting stuck.</p>
+
+        <div class="mt-5 px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-sm text-amber-300">
+            <i class="fa-solid fa-flask" aria-hidden="true"></i> This is a working demo with a made-up company, Meridian Foods. None of it is real data and nothing you do here is saved.
+        </div>
+
+        <div class="mt-6 bg-zinc-900 rounded-3xl p-4 md:p-6">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                    <p id="ent-roles-label" class="text-xs text-zinc-400 mb-1.5">See it as</p>
+                    <div id="ent-roles" role="group" aria-labelledby="ent-roles-label" class="flex flex-wrap gap-2"></div>
+                </div>
+                <button id="ent-blocks" type="button" onclick="entToggleBlocks()" aria-pressed="true" class="px-3 py-1.5 rounded-lg text-sm font-semibold"><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Show where work is waiting</button>
+            </div>
+            <p id="ent-role-note" role="status" class="text-sm text-zinc-400 mt-3"></p>
+
+            <div class="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="md:col-span-2 bg-zinc-950 rounded-2xl overflow-hidden">
+                    <div id="ent-map" class="w-full"></div>
+                    <ul class="flex flex-wrap gap-x-4 gap-y-1 px-4 pb-3 text-xs text-zinc-400" aria-label="Key">
+                        <li><span class="inline-block w-2.5 h-2.5 rounded-full align-middle" style="background:#F2A93B"></span> Executive office</li>
+                        <li><span class="inline-block w-2.5 h-2.5 rounded-full align-middle" style="background:#5B8ADB"></span> Department</li>
+                        <li><span class="inline-block w-2.5 h-2.5 rounded-full align-middle" style="background:#A3C2EE"></span> Team</li>
+                        <li><span class="inline-block w-2.5 h-2.5 rounded-full align-middle border border-dashed border-zinc-500"></span> Restricted</li>
+                        <li><span class="inline-block w-4 border-t border-dashed border-red-400 align-middle"></span> Waiting on</li>
+                        <li><span class="inline-block w-2.5 h-2.5 rounded-full align-middle bg-red-400"></span> Teams held up</li>
+                    </ul>
+                </div>
+                <div id="ent-panel" aria-live="polite" class="bg-zinc-800 rounded-2xl p-5"></div>
+            </div>
+        </div>
+
+        <div class="mt-6 grid grid-cols-1 md:grid-cols-2 gap-6">
+            <section class="bg-zinc-900 rounded-3xl p-6" aria-labelledby="ent-h-wait">
+                <h2 id="ent-h-wait" class="text-xl font-semibold text-white">Where work is waiting</h2>
+                <p class="text-sm text-zinc-400 leading-relaxed mt-2 mb-4">An org chart shows who reports to whom. This shows who is waiting on whom. The slow points are usually small teams that many others depend on.</p>
+                <div id="ent-bottlenecks"></div>
+            </section>
+            <section class="bg-zinc-900 rounded-3xl p-6" aria-labelledby="ent-h-bridge">
+                <h2 id="ent-h-bridge" class="text-xl font-semibold text-white">Connected to the NQVerse</h2>
+                <p class="text-sm text-zinc-400 leading-relaxed mt-2 mb-4">When a team needs outside help, people with permission can post a bounty to the public NQVerse. The outside world sees the company. Only the right people inside see the rest.</p>
+                <div id="ent-bridge"></div>
+            </section>
+        </div>
+
+        <section class="mt-6 bg-zinc-900 rounded-3xl p-6 md:p-8" aria-labelledby="ent-h-what">
+            <h2 id="ent-h-what" class="text-xl font-semibold text-white">What Enterprise is</h2>
+            <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-5">
+                <div><h3 class="text-sm font-semibold text-white"><i class="fa-solid fa-lock text-cyan-300" aria-hidden="true"></i> Private and permissioned</h3><p class="text-sm text-zinc-400 leading-relaxed mt-1">Think of a private, permissioned blockchain next to a public one. The public NQVerse is open to everyone. An Enterprise NQVerse belongs to one organization, and only its own people can enter.</p></div>
+                <div><h3 class="text-sm font-semibold text-white"><i class="fa-solid fa-sitemap text-cyan-300" aria-hidden="true"></i> Built on your org structure</h3><p class="text-sm text-zinc-400 leading-relaxed mt-1">Each department is a node, made up of its teams. People add their work and files to the areas they belong to, so the map fills in from the work itself.</p></div>
+                <div><h3 class="text-sm font-semibold text-white"><i class="fa-solid fa-eye text-cyan-300" aria-hidden="true"></i> Everyone sees their part</h3><p class="text-sm text-zinc-400 leading-relaxed mt-1">Every member of the organization has access. What each person sees depends on their role: their own node, and whatever else they are permitted to see.</p></div>
+                <div><h3 class="text-sm font-semibold text-white"><i class="fa-solid fa-heart-pulse text-cyan-300" aria-hidden="true"></i> The organization as one living thing</h3><p class="text-sm text-zinc-400 leading-relaxed mt-1">Seeing every part connected shows where things slow down across the whole organization, in the same way the NQVerse shows a whole economy of builders, founders and investors.</p></div>
+                <div><h3 class="text-sm font-semibold text-white"><i class="fa-solid fa-link text-cyan-300" aria-hidden="true"></i> A controlled door to the open market</h3><p class="text-sm text-zinc-400 leading-relaxed mt-1">Chosen users can post bounties from a team or the whole company to the public NQVerse. It appears there as the corporate node. The bids and the work stay in the private view.</p></div>
+                <div><h3 class="text-sm font-semibold text-white"><i class="fa-solid fa-user-shield text-cyan-300" aria-hidden="true"></i> Run by your administrators</h3><p class="text-sm text-zinc-400 leading-relaxed mt-1">Your own administrators decide who belongs where, who can see what, and who is allowed to post outside.</p></div>
+            </div>
+        </section>
+
+        <div class="mt-6 bg-zinc-900 rounded-3xl p-6 md:p-8 flex flex-wrap items-center justify-between gap-4">
+            <div>
+                <h2 class="text-xl font-semibold text-white">Want this for your organization?</h2>
+                <p class="text-sm text-zinc-400 mt-1">Enterprise is not available yet. Tell us about your organization and we will be in touch when pilots open.</p>
+            </div>
+            <a href="mailto:jim@nqvate.com?subject=NQVate%20Enterprise%20early%20access" class="shrink-0 px-5 py-3 bg-cyan-400 text-black text-sm font-semibold rounded-xl hover:bg-cyan-300"><i class="fa-solid fa-envelope" aria-hidden="true"></i> Ask about early access</a>
+        </div>
+    </div>
+
     <div id="advertise-page" class="max-w-6xl mx-auto pt-6 px-4 md:px-6 hidden">
 
     <div class="mb-8">
@@ -6803,6 +6884,7 @@ function navigateTo(page) {
             if (page === 'studio') { switchStudioTab('plan'); }
             if (page === 'about') switchAboutTab('overview');
             if (page === 'advertise') loadAdvertisePage();
+            if (page === 'enterprise') loadEnterprisePage();
 
             loadAdBanner(); // banner shown on every page
         }
@@ -21971,6 +22053,227 @@ function nqvSheet(html, wide) {
     modal.classList.remove('hidden');
 }
 function nqvSheetClose() { const m = document.getElementById('nqv-sheet-modal'); if (m) m.classList.add('hidden'); }
+
+// ====================== ENTERPRISE (COMING SOON DEMO) ======================
+// A private NQVerse for one organization: the executive office in the middle,
+// departments around it, teams around those. Everything on this page is a
+// made-up company held in this file. Nothing is read from or saved to the
+// server, and what a visitor adds is gone when they leave the page.
+const ENT_ORG = [
+    { id: 'exec', kind: 'exec', name: 'Executive Office', lead: 'Priya Raman, Chief Executive', people: 6, active: 9, waitDays: 0, blockedBy: [],
+      items: [['Annual plan sign-off', 'Priya Raman', 'In progress'], ['Board pack for Q1', 'Tom Abel', 'In review']], files: ['2027 operating plan.pdf', 'Board calendar.xlsx'] },
+    { id: 'fin', kind: 'dept', parent: 'exec', name: 'Finance', lead: 'Marcus Lindqvist', people: 18, active: 21, waitDays: 1, blockedBy: [],
+      items: [['Month-end close', 'Accounting', 'In progress'], ['Vendor payment run', 'Accounting', 'Done']], files: ['Close checklist.xlsx'] },
+    { id: 'acct', kind: 'team', parent: 'fin', name: 'Accounting', lead: 'Grace Iwu', people: 9, active: 12, waitDays: 1, blockedBy: [],
+      items: [['Reconcile November accounts', 'Grace Iwu', 'In progress'], ['Expense audit sample', 'Ben Roth', 'In review']], files: ['Trial balance Nov.xlsx', 'Audit sample.csv'] },
+    { id: 'fpa', kind: 'team', parent: 'fin', name: 'Budget and Planning', short: 'Budget', lead: 'Hana Sato', people: 4, active: 17, waitDays: 9, blockedBy: [],
+      items: [['Approve Growth campaign budget', 'Hana Sato', 'Waiting 11 days'], ['Approve two engineering hires', 'Hana Sato', 'Waiting 9 days'], ['Approve recruiting agency fee', 'Joel Marsh', 'Waiting 7 days'], ['2027 forecast model', 'Hana Sato', 'In progress']], files: ['Budget requests queue.xlsx', 'Forecast v4.xlsx'] },
+    { id: 'mkt', kind: 'dept', parent: 'exec', name: 'Marketing', lead: 'Dana Okafor', people: 14, active: 16, waitDays: 6, blockedBy: [],
+      items: [['Spring launch plan', 'Dana Okafor', 'In progress'], ['Agency review', 'Dana Okafor', 'Done']], files: ['Launch plan.docx', 'Brand guidelines.pdf'] },
+    { id: 'brand', kind: 'team', parent: 'mkt', name: 'Brand', lead: 'Luis Ortega', people: 6, active: 7, waitDays: 6, blockedBy: ['design'],
+      items: [['Packaging refresh', 'Luis Ortega', 'Waiting on Design'], ['Photo shoot brief', 'Mei Tan', 'In progress'], ['Tone of voice guide', 'Luis Ortega', 'Done']], files: ['Packaging brief.pdf', 'Shoot schedule.xlsx'] },
+    { id: 'growth', kind: 'team', parent: 'mkt', name: 'Growth', lead: 'Aisha Bello', people: 8, active: 9, waitDays: 11, blockedBy: ['fpa'], canPost: true,
+      items: [['Spring campaign', 'Aisha Bello', 'Waiting on Budget and Planning'], ['Landing page redesign', 'Posted to the NQVerse', 'Bounty open'], ['Email welcome series', 'Sam Reyes', 'In progress']], files: ['Campaign budget request.pdf', 'Landing page brief.docx'] },
+    { id: 'ops', kind: 'dept', parent: 'exec', name: 'Operations', lead: 'Elena Petrova', people: 31, active: 24, waitDays: 2, blockedBy: [],
+      items: [['Warehouse move', 'Supply', 'In progress'], ['Support hours review', 'Support', 'In review']], files: ['Ops scorecard.xlsx'] },
+    { id: 'supply', kind: 'team', parent: 'ops', name: 'Supply', lead: 'Kofi Mensah', people: 17, active: 14, waitDays: 2, blockedBy: [],
+      items: [['Second supplier onboarding', 'Kofi Mensah', 'In progress'], ['Stock count', 'Ines Vidal', 'Done']], files: ['Supplier contracts.zip'] },
+    { id: 'support', kind: 'team', parent: 'ops', name: 'Support', lead: 'Rosa Jimenez', people: 14, active: 10, waitDays: 1, blockedBy: [],
+      items: [['Help centre rewrite', 'Rosa Jimenez', 'In progress']], files: ['Macros.docx'] },
+    { id: 'prod', kind: 'dept', parent: 'exec', name: 'Product', lead: 'Wei Chen', people: 27, active: 30, waitDays: 7, blockedBy: [],
+      items: [['Mobile ordering', 'Engineering', 'In progress'], ['Loyalty programme', 'Design', 'In review']], files: ['Roadmap H1.pdf'] },
+    { id: 'eng', kind: 'team', parent: 'prod', name: 'Engineering', lead: 'Arjun Patel', people: 19, active: 22, waitDays: 8, blockedBy: ['fpa', 'design'],
+      items: [['Mobile ordering checkout', 'Arjun Patel', 'Waiting on Design'], ['Hire two engineers', 'Arjun Patel', 'Waiting on Budget and Planning'], ['Payments upgrade', 'Nora Kim', 'In progress']], files: ['Checkout spec.docx', 'Hiring plan.xlsx'] },
+    { id: 'design', kind: 'team', parent: 'prod', name: 'Design', lead: 'Sofia Marin', people: 3, active: 13, waitDays: 6, blockedBy: [],
+      items: [['Packaging artwork for Brand', 'Sofia Marin', 'Waiting 6 days'], ['Checkout screens for Engineering', 'Sofia Marin', 'Waiting 5 days'], ['Loyalty card concepts', 'Theo Blanc', 'In progress']], files: ['Design queue.xlsx', 'Checkout v2.fig'] },
+    { id: 'people', kind: 'dept', parent: 'exec', name: 'People', lead: 'Fatima Noor', people: 8, active: 8, waitDays: 7, blockedBy: [],
+      items: [['Benefits renewal', 'Fatima Noor', 'In progress']], files: ['Handbook 2027.pdf'] },
+    { id: 'recruit', kind: 'team', parent: 'people', name: 'Recruiting', lead: 'Joel Marsh', people: 5, active: 6, waitDays: 7, blockedBy: ['fpa'],
+      items: [['Agency contract for engineering roles', 'Joel Marsh', 'Waiting on Budget and Planning'], ['Graduate intake', 'Lena Fox', 'In progress']], files: ['Open roles.xlsx'] }
+];
+// Who sees what. 'full' = the work and files inside; 'summary' = that it
+// exists, who leads it and whether you are waiting on it; anything not
+// listed is hidden.
+const ENT_ROLES = {
+    ceo:    { label: 'Chief Executive', who: 'Priya Raman', home: 'exec', note: 'Sees every department and team.', full: ENT_ORG.map(n => n.id), summary: [] },
+    head:   { label: 'Head of Marketing', who: 'Dana Okafor', home: 'mkt', note: 'Sees Marketing and its teams in full, plus a summary of the teams Marketing is waiting on.', full: ['mkt', 'brand', 'growth'], summary: ['exec', 'fpa', 'design'] },
+    member: { label: 'Brand team member', who: 'Mei Tan', home: 'brand', note: 'Sees their own team in full, plus a summary of their department and the team they are waiting on.', full: ['brand'], summary: ['mkt', 'design'] }
+};
+const ENT = { role: 'ceo', sel: 'exec', blocks: true, added: {}, w: 0 };
+const entEsc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const entNode = id => ENT_ORG.find(n => n.id === id);
+const entSees = id => { const r = ENT_ROLES[ENT.role]; return r.full.includes(id) ? 'full' : r.summary.includes(id) ? 'summary' : 'none'; };
+/// The teams waiting on this one.
+const entHolding = id => ENT_ORG.filter(n => n.blockedBy.includes(id));
+const entIsBlocker = id => entHolding(id).length >= 2;
+/// Names of the areas the viewer may see, with the rest counted, not named.
+function entNames(list) {
+    const seen = list.filter(n => entSees(n.id) !== 'none').map(n => entEsc(n.name)), hidden = list.length - seen.length;
+    if (hidden) seen.push(hidden === 1 ? (seen.length ? 'one team you cannot see' : 'a team you cannot see') : hidden + ' teams you cannot see');
+    return seen.length > 1 ? seen.slice(0, -1).join(', ') + ' and ' + seen[seen.length - 1] : seen.join('');
+}
+
+function entLayout(W, H) {
+    const cx = W / 2, cy = H / 2, small = W < 520;
+    const rd = [small ? W * 0.25 : W * 0.21, small ? H * 0.24 : H * 0.24], rt = [W / 2 - (small ? 34 : 70), H / 2 - 46];
+    const pos = { exec: [cx, cy] }, depts = ENT_ORG.filter(n => n.kind === 'dept');
+    depts.forEach((d, i) => {
+        const a = (-90 + i * 360 / depts.length) * Math.PI / 180;
+        pos[d.id] = [cx + rd[0] * Math.cos(a), cy + rd[1] * Math.sin(a)];
+        const teams = ENT_ORG.filter(n => n.parent === d.id), spread = small ? 30 : 26;
+        teams.forEach((t, j) => {
+            const b = a + ((j - (teams.length - 1) / 2) * spread) * Math.PI / 180;
+            pos[t.id] = [cx + rt[0] * Math.cos(b), cy + rt[1] * Math.sin(b)];
+        });
+    });
+    return { pos, small, cx, cy };
+}
+const entRadius = (n, small) => n.kind === 'exec' ? (small ? 21 : 27) : n.kind === 'dept' ? (small ? 14 : 18) + Math.min(6, n.people / 6) : (small ? 8 : 10) + Math.min(6, n.people / 4);
+
+function entMapSvg() {
+    const box = document.getElementById('ent-map'); if (!box) return '';
+    const W = Math.max(300, Math.round(box.clientWidth || 700)), H = W < 520 ? Math.round(W * 1.22) : 540;
+    ENT.w = W;
+    const { pos, small } = entLayout(W, H), fs = small ? 10 : 12;
+    let lines = '', waits = '', nodes = '';
+    for (const n of ENT_ORG) {
+        if (!n.parent) continue;
+        const [x1, y1] = pos[n.parent], [x2, y2] = pos[n.id], seen = entSees(n.id) !== 'none' && entSees(n.parent) !== 'none';
+        lines += `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${seen ? '#4A5F80' : '#2C4060'}" stroke-width="${seen ? 1.5 : 1}"/>`;
+    }
+    if (ENT.blocks) for (const n of ENT_ORG) for (const b of n.blockedBy) {
+        if (entSees(n.id) === 'none' || entSees(b) === 'none') continue;
+        const [x1, y1] = pos[n.id], [x2, y2] = pos[b], mx = (x1 + x2) / 2 + (W / 2 - (x1 + x2) / 2) * 0.45, my = (y1 + y2) / 2 + (H / 2 - (y1 + y2) / 2) * 0.45;
+        waits += `<path d="M${x1},${y1} Q${mx},${my} ${x2},${y2}" fill="none" stroke="#F87171" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.85"/>`;
+    }
+    // the way out to the public NQVerse, from the one team allowed to post there
+    const g = entNode('growth'), px = W - (small ? 40 : 64), py = small ? 22 : 30;
+    const bridgeSeen = entSees('growth') === 'full';
+    lines += `<line x1="${pos.growth[0]}" y1="${pos.growth[1]}" x2="${px}" y2="${py}" stroke="#F2A93B" stroke-width="1.5" stroke-dasharray="2 5" opacity="${bridgeSeen ? 1 : 0.35}"/>`;
+    nodes += `<g><circle cx="${px}" cy="${py}" r="${small ? 9 : 11}" fill="none" stroke="#F2A93B" stroke-width="2"/><circle cx="${px}" cy="${py}" r="3" fill="#F2A93B"/><text x="${px - (small ? 14 : 18)}" y="${py + 4}" text-anchor="end" font-size="${fs}" fill="#F2A93B">Public NQVerse</text></g>`;
+    for (const n of ENT_ORG) {
+        const [x, y] = pos[n.id], r = entRadius(n, small), sees = entSees(n.id), sel = ENT.sel === n.id, hot = ENT.blocks && sees !== 'none' && entIsBlocker(n.id);
+        const label = sees === 'none' ? '' : small && n.short ? n.short : n.name;
+        const aria = sees === 'none' ? 'Restricted area. You do not have access.' : `${n.name}. ${n.people} people.${entIsBlocker(n.id) ? ' ' + entHolding(n.id).length + ' teams are waiting on this team.' : ''}${sees === 'summary' ? ' Summary only.' : ''}`;
+        const fill = sees === 'none' ? '#182840' : n.kind === 'exec' ? '#F2A93B' : n.kind === 'dept' ? '#5B8ADB' : '#A3C2EE';
+        const below = n.kind !== 'exec';
+        nodes += `<g class="ent-node" tabindex="0" role="button" aria-pressed="${sel}" aria-label="${entEsc(aria)}" data-ent="${n.id}" onclick="entSelect('${n.id}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();entSelect('${n.id}')}" style="cursor:pointer">
+            <circle cx="${x}" cy="${y}" r="${r + 14}" fill="transparent"/>
+            ${hot ? `<circle class="ent-pulse" cx="${x}" cy="${y}" r="${r + 6}" fill="none" stroke="#F87171" stroke-width="2"/>` : ''}
+            ${sel ? `<circle cx="${x}" cy="${y}" r="${r + (hot ? 11 : 6)}" fill="none" stroke="#EEF2F7" stroke-width="2"/>` : ''}
+            <circle cx="${x}" cy="${y}" r="${r}" fill="${fill}" ${sees === 'none' ? 'stroke="#4A5F80" stroke-width="1.5" stroke-dasharray="3 3"' : sees === 'summary' ? 'fill-opacity="0.45" stroke="' + fill + '" stroke-width="1.5"' : ''}/>
+            ${sees === 'none' ? `<path d="M${x - 4},${y - 1} v-2.5 a4,4 0 0 1 8,0 v2.5 M${x - 5.5},${y - 1} h11 v7 h-11 z" fill="none" stroke="#8799B4" stroke-width="1.5"/>` : ''}
+            ${hot ? `<circle cx="${x + r * 0.75}" cy="${y - r * 0.75}" r="8" fill="#F87171"/><text x="${x + r * 0.75}" y="${y - r * 0.75 + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="#0B1422">${entHolding(n.id).length}</text>` : ''}
+            ${label ? `<text x="${x}" y="${below ? y + r + fs + 3 : y + r + fs + 5}" text-anchor="middle" font-size="${n.kind === 'team' ? fs : fs + 1}" font-weight="${n.kind === 'team' ? 500 : 600}" fill="${sel ? '#FFFFFF' : '#DDE4EC'}" paint-order="stroke" stroke="#0B1422" stroke-width="3">${entEsc(label)}</text>` : ''}
+        </g>`;
+    }
+    return `<svg id="ent-svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="group" aria-label="Map of the organization. ${ENT_ORG.length} areas; choose one to see what is inside." style="display:block;max-width:100%">${lines}${waits}${nodes}</svg>`;
+}
+
+function entPanelHtml() {
+    const n = entNode(ENT.sel), sees = entSees(n.id), role = ENT_ROLES[ENT.role];
+    if (sees === 'none') return `
+        <div class="flex items-center gap-2 text-zinc-300"><i class="fa-solid fa-lock" aria-hidden="true"></i><h3 class="text-lg font-bold text-white">Restricted area</h3></div>
+        <p class="text-sm text-zinc-400 leading-relaxed mt-3">As ${entEsc(role.label)}, you do not have access to this part of the organization. You can see that something is here, but not what it is, who is in it or what they are working on.</p>
+        <p class="text-sm text-zinc-400 leading-relaxed mt-3">Access follows the org chart and is set by each company's own administrators.</p>`;
+    const parent = n.parent ? entNode(n.parent) : null, holding = entHolding(n.id), waitingOn = n.blockedBy.map(entNode);
+    const kind = n.kind === 'exec' ? 'Executive office' : n.kind === 'dept' ? 'Department' : 'Team in ' + parent.name;
+    let html = `
+        <p class="text-xs text-zinc-400">${entEsc(kind)}</p>
+        <h3 class="text-lg font-bold text-white">${entEsc(n.name)}</h3>
+        <p class="text-sm text-zinc-300 mt-1">Led by ${entEsc(n.lead)}</p>
+        <dl class="grid grid-cols-3 gap-2 mt-4 text-center">
+            <div class="bg-zinc-950 rounded-xl py-2"><dd class="text-lg font-bold text-white">${n.people}</dd><dt class="text-xs text-zinc-400">people</dt></div>
+            <div class="bg-zinc-950 rounded-xl py-2"><dd class="text-lg font-bold text-white">${sees === 'full' ? n.active + (ENT.added[n.id] || []).length : '<i class="fa-solid fa-lock text-sm text-zinc-400" aria-label="Hidden"></i>'}</dd><dt class="text-xs text-zinc-400">open items</dt></div>
+            <div class="bg-zinc-950 rounded-xl py-2"><dd class="text-lg font-bold ${n.waitDays >= 6 ? 'text-red-300' : 'text-white'}">${n.waitDays}d</dd><dt class="text-xs text-zinc-400">typical wait</dt></div>
+        </dl>`;
+    if (holding.length) html += `<div class="mt-4 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/20 text-sm text-red-300"><span class="font-semibold">${holding.length} ${holding.length === 1 ? 'team is' : 'teams are'} waiting on this team:</span> ${entNames(holding)}.</div>`;
+    if (waitingOn.length) html += `<p class="mt-3 text-sm text-zinc-300"><span class="text-zinc-400">Waiting on:</span> ${waitingOn.map(w => entSees(w.id) === 'none' ? 'a team you cannot see' : `<button type="button" onclick="entSelect('${w.id}')" class="underline text-cyan-300">${entEsc(w.name)}</button>`).join(', ')}</p>`;
+    if (sees === 'summary') return html + `<p class="mt-4 text-sm text-zinc-400 leading-relaxed"><i class="fa-solid fa-eye-slash" aria-hidden="true"></i> Summary only. As ${entEsc(role.label)} you can see that this area exists and how it affects your work, but not the work and files inside it.</p>`;
+    const items = n.items.concat(ENT.added[n.id] || []);
+    html += `
+        <h4 class="text-sm font-semibold text-white mt-5 mb-2">Work</h4>
+        <ul id="ent-items" class="space-y-1.5">${items.map(([t, who, state]) => `<li class="bg-zinc-950 rounded-xl px-3 py-2"><p class="text-sm text-white">${entEsc(t)}</p><p class="flex flex-wrap justify-between gap-x-3 text-xs"><span class="text-zinc-400">${entEsc(who)}</span><span class="${/^Waiting/.test(state) ? 'text-red-300' : /open$/.test(state) ? 'text-cyan-300' : 'text-zinc-400'}">${entEsc(state)}</span></p></li>`).join('')}</ul>
+        <form onsubmit="event.preventDefault(); entAdd()" class="flex gap-2 mt-2">
+            <label for="ent-add" class="sr-only">Add a piece of work to ${entEsc(n.name)}</label>
+            <input id="ent-add" type="text" maxlength="80" placeholder="Add a piece of work" class="min-w-0 flex-1 bg-zinc-800 border border-zinc-700 rounded-xl px-3 py-2 text-sm text-white placeholder-zinc-500">
+            <button type="submit" class="shrink-0 px-3 py-2 rounded-xl bg-zinc-700 hover:bg-zinc-600 text-sm font-semibold text-white">Add</button>
+        </form>
+        <p class="text-xs text-zinc-400 mt-1">Members of an area add their own work and files. In this demo, what you add is not saved.</p>
+        <h4 class="text-sm font-semibold text-white mt-5 mb-2">Files</h4>
+        <ul class="space-y-1">${n.files.map(f => `<li class="text-sm text-zinc-300"><i class="fa-regular fa-file text-zinc-400" aria-hidden="true"></i> ${entEsc(f)}</li>`).join('')}</ul>`;
+    if (n.canPost) html += `<div class="mt-5 px-3 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20 text-sm text-zinc-200"><span class="font-semibold text-cyan-300">Can post to the public NQVerse.</span> This team has an open bounty there. See "Connected to the NQVerse" further down.</div>`;
+    return html;
+}
+
+function entBottlenecksHtml() {
+    const list = ENT_ORG.filter(n => entSees(n.id) !== 'none' && entHolding(n.id).length).sort((a, b) => entHolding(b.id).length - entHolding(a.id).length || b.waitDays - a.waitDays);
+    if (!list.length) return `<p class="text-sm text-zinc-400">Nothing you can see is holding other teams up.</p>`;
+    return `<ol class="space-y-2">${list.map(n => {
+        const h = entHolding(n.id), ratio = (n.active / n.people).toFixed(1);
+        return `<li><button type="button" onclick="entSelect('${n.id}')" class="w-full text-left bg-zinc-950 hover:bg-zinc-800 rounded-2xl px-4 py-3">
+            <span class="flex flex-wrap items-baseline justify-between gap-2"><span class="text-sm font-semibold text-white">${entEsc(n.name)}</span><span class="text-xs text-red-300 font-semibold">${h.length} ${h.length === 1 ? 'team' : 'teams'} waiting, about ${n.waitDays} days</span></span>
+            <span class="block text-xs text-zinc-400 mt-1">${n.people} people carrying ${n.active} open items (${ratio} each). Waiting: ${entNames(h)}.</span>
+        </button></li>`;
+    }).join('')}</ol>`;
+}
+
+function entBridgeHtml() {
+    const inside = entSees('growth') === 'full';
+    return `
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="rounded-2xl border border-zinc-700 p-5">
+                <p class="text-xs font-semibold text-zinc-300">What the public NQVerse sees</p>
+                <p class="text-sm font-semibold text-white mt-2">Meridian Foods posted a bounty</p>
+                <p class="text-sm text-zinc-400 mt-1">Landing page redesign. 1,200 USDC. Due in 14 days.</p>
+                <p class="text-xs text-zinc-400 mt-3">One company node. No team names, no people, no internal files.</p>
+            </div>
+            <div class="rounded-2xl border border-cyan-500/20 bg-cyan-500/10 p-5">
+                <p class="text-xs font-semibold text-cyan-300">What ${entEsc(ENT_ROLES[ENT.role].label)} sees inside</p>
+                ${inside ? `
+                <p class="text-sm font-semibold text-white mt-2">Growth team, posted by Aisha Bello</p>
+                <p class="text-sm text-zinc-300 mt-1">Landing page redesign. 1,200 USDC from the Marketing budget. 4 bids so far. Brief and brand files attached for the builder.</p>
+                <p class="text-xs text-zinc-300 mt-3">Bids, messages and the delivered work stay inside the Growth team's node.</p>` : `
+                <p class="text-sm font-semibold text-white mt-2"><i class="fa-solid fa-lock" aria-hidden="true"></i> Not visible to you</p>
+                <p class="text-sm text-zinc-300 mt-1">Another team posted this bounty. You can see it on the public NQVerse like anyone else, but not the bids, budget or files behind it.</p>`}
+            </div>
+        </div>`;
+}
+
+function entRender(keepFocus) {
+    const page = document.getElementById('enterprise-page'); if (!page) return;
+    const role = ENT_ROLES[ENT.role], seen = ENT_ORG.filter(n => entSees(n.id) !== 'none').length;
+    document.getElementById('ent-roles').innerHTML = Object.keys(ENT_ROLES).map(k => `<button type="button" onclick="entRole('${k}')" aria-pressed="${ENT.role === k}" class="px-3 py-1.5 rounded-lg text-sm font-semibold ${ENT.role === k ? 'bg-white text-black' : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'}">${entEsc(ENT_ROLES[k].label)}</button>`).join('');
+    document.getElementById('ent-role-note').textContent = `Viewing as ${role.who}, ${role.label}. ${role.note} ${seen} of ${ENT_ORG.length} areas visible.`;
+    document.getElementById('ent-blocks').setAttribute('aria-pressed', String(ENT.blocks));
+    document.getElementById('ent-blocks').className = 'px-3 py-1.5 rounded-lg text-sm font-semibold ' + (ENT.blocks ? 'bg-red-500/10 border border-red-500/20 text-red-300' : 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700');
+    document.getElementById('ent-map').innerHTML = entMapSvg();
+    document.getElementById('ent-panel').innerHTML = entPanelHtml();
+    document.getElementById('ent-bottlenecks').innerHTML = entBottlenecksHtml();
+    document.getElementById('ent-bridge').innerHTML = entBridgeHtml();
+    if (keepFocus) { const el = document.querySelector(`#ent-map [data-ent="${ENT.sel}"]`); if (el) el.focus({ preventScroll: true }); }
+}
+function entSelect(id) {
+    if (!entNode(id)) return;
+    ENT.sel = id; entRender(true);
+    // on a phone the details sit under the map, so bring them into view
+    const panel = document.getElementById('ent-panel');
+    if (panel && window.innerWidth < 768) panel.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'nearest' });
+}
+function entRole(k) { if (!ENT_ROLES[k]) return; ENT.role = k; ENT.sel = ENT_ROLES[k].home; entRender(); }
+function entToggleBlocks() { ENT.blocks = !ENT.blocks; entRender(); }
+function entAdd() {
+    const box = document.getElementById('ent-add'), text = box ? box.value.trim() : '';
+    if (!text || entSees(ENT.sel) !== 'full') return;
+    (ENT.added[ENT.sel] = ENT.added[ENT.sel] || []).push([text.slice(0, 80), ENT_ROLES[ENT.role].who, 'Just added']);
+    entRender();
+    const again = document.getElementById('ent-add'); if (again) again.focus();
+}
+function loadEnterprisePage() { entRender(); }
+window.addEventListener('resize', () => {
+    const page = document.getElementById('enterprise-page'), box = document.getElementById('ent-map');
+    if (page && box && !page.classList.contains('hidden') && Math.abs((box.clientWidth || 0) - ENT.w) > 8) entRender();
+});
 
 // ====================== ARBITRATION PANEL (COMING SOON) ======================
 // Today Claude decides disputes. The plan is for a panel of NQVate members to
