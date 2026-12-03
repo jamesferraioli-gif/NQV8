@@ -15450,6 +15450,7 @@ async function loadRewards() {
                 nqv8Distributed:  e.nqv8Claimed,
                 usdcDistributed:  e.usdcClaimed,
                 recipientCount:   e.claimantCount,
+                payerCount:       e.payerCount,
                 timestamp:        e.endedAt,
                 totalNQV8Fees:    e.totalNQV8Fees,
                 totalUSDCFees:    e.totalUSDCFees,
@@ -15484,100 +15485,79 @@ function renderRewardsHistory(histories, maxMonths) {
     }
 
     const visible = maxMonths === 999 ? histories : histories.slice(0, maxMonths);
-
-    // Find max values for bar scaling
-    const maxNQV8 = Math.max(...visible.map(h => parseFloat(ethers.utils.formatUnits(h.nqv8Distributed, 18))));
-    const maxUSDC = Math.max(...visible.map(h => parseFloat(ethers.utils.formatUnits(h.usdcDistributed, 6))));
+    // Each closed month, as the contract holds it. "Claimed" is what wallets
+    // have collected so far; the rest of the pool is unclaimed. The contract
+    // returns small counts as plain numbers and large ones as BigNumbers, so
+    // everything goes through Number().
+    const nq  = v => parseFloat(ethers.utils.formatUnits(v || 0, 18));
+    const usd = v => parseFloat(ethers.utils.formatUnits(v || 0, 6));
+    const nqText  = n => n.toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' NQV8';
+    const usdText = n => '$' + n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const rows = visible.map(h => {
+        const pool = nq(h.nqv8Pool), claimed = nq(h.nqv8Distributed), poolUsd = usd(h.usdcPool), claimedUsd = usd(h.usdcDistributed);
+        return {
+            month: h.month, fees: nq(h.totalNQV8Fees), feesUsd: usd(h.totalUSDCFees), pool, poolUsd, claimed, claimedUsd,
+            left: Math.max(0, pool - claimed), leftUsd: Math.max(0, poolUsd - claimedUsd),
+            payers: Number(h.payerCount) || 0, claimants: Number(h.recipientCount) || 0,
+            date: new Date(Number(h.timestamp) * 1000).toLocaleDateString()
+        };
+    });
+    // The dollar line only appears in a month that had USDC in it.
+    const cell = (n, u, hasUsd, tone) => `<span class="block font-semibold text-sm ${tone}">${nqText(n)}</span>${hasUsd ? `<span class="block text-xs text-emerald-400">${usdText(u)}</span>` : ''}`;
 
     grid.innerHTML = '';
+    const REWARD_COLS = '84px 1fr 1fr 84px 1fr 1fr 84px';
 
-    // Table header
     const header = document.createElement('div');
-    header.className = 'hidden md:grid grid-cols-[120px_1fr_1fr_80px_100px] gap-4 px-4 pb-2 text-xs text-zinc-600 uppercase tracking-wider border-b border-zinc-800';
-    header.innerHTML = `
-        <div>Month</div>
-        <div>NQV8 Distributed</div>
-        <div>USDC Distributed</div>
-        <div>Recipients</div>
-        <div class="text-right">Date</div>
-    `;
+    header.className = 'hidden md:grid gap-3 px-4 pb-2 text-xs text-zinc-400 border-b border-zinc-800';
+    header.style.gridTemplateColumns = REWARD_COLS;
+    header.innerHTML = `<div>Month</div><div>Fees paid</div><div>Pool</div><div>Fee payers</div><div>Claimed</div><div>Unclaimed</div><div class="text-right">Closed</div>`;
     grid.appendChild(header);
 
-    for (const h of visible) {
-        const nqv8Amount = parseFloat(ethers.utils.formatUnits(h.nqv8Distributed, 18));
-        const usdcAmount = parseFloat(ethers.utils.formatUnits(h.usdcDistributed, 6));
-        const recipients = Number(h.recipientCount);
-        const date       = new Date(Number(h.timestamp) * 1000).toLocaleDateString();
-        const nqv8Bar    = maxNQV8 > 0 ? (nqv8Amount / maxNQV8 * 100).toFixed(1) : 0;
-        const usdcBar    = maxUSDC > 0 ? (usdcAmount / maxUSDC * 100).toFixed(1) : 0;
-
+    for (const r of rows) {
+        const hasUsd = r.feesUsd > 0 || r.poolUsd > 0 || r.claimedUsd > 0;
         const row = document.createElement('div');
         row.className = 'bg-zinc-800 rounded-2xl p-4';
+        row.setAttribute('data-month', r.month);
         row.innerHTML = `
-            <!-- Desktop -->
-            <div class="hidden md:grid grid-cols-[120px_1fr_1fr_80px_100px] gap-4 items-center">
-                <div class="font-mono text-sm font-semibold">${h.month}</div>
-                <div>
-                    <div class="flex justify-between items-center mb-1">
-                        <span class="text-cyan-400 font-semibold text-sm">${nqv8Amount.toLocaleString()} NQV8</span>
-                    </div>
-                    <div class="h-1.5 bg-zinc-700 rounded-full overflow-hidden">
-                        <div class="h-full bg-cyan-400 rounded-full" style="width:${nqv8Bar}%"></div>
-                    </div>
-                </div>
-                <div>
-                    <div class="flex justify-between items-center mb-1">
-                        <span class="text-emerald-400 font-semibold text-sm">$${usdcAmount.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2})}</span>
-                    </div>
-                    <div class="h-1.5 bg-zinc-700 rounded-full overflow-hidden">
-                        <div class="h-full bg-emerald-400 rounded-full" style="width:${usdcBar}%"></div>
-                    </div>
-                </div>
-                <div class="text-center">
-                    <span class="text-zinc-300 font-semibold">${recipients}</span>
-                    <p class="text-xs text-zinc-500">wallets</p>
-                </div>
-                <div class="text-right text-xs text-zinc-500">${date}</div>
+            <div class="hidden md:grid gap-3 items-start" style="grid-template-columns:${REWARD_COLS}">
+                <div class="font-mono text-sm font-semibold">${r.month}</div>
+                <div>${cell(r.fees, r.feesUsd, hasUsd, 'text-zinc-200')}</div>
+                <div>${cell(r.pool, r.poolUsd, hasUsd, 'text-cyan-400')}</div>
+                <div class="text-sm font-semibold text-zinc-200">${r.payers.toLocaleString()}</div>
+                <div>${cell(r.claimed, r.claimedUsd, hasUsd, 'text-zinc-200')}<span class="block text-xs text-zinc-400">by ${r.claimants.toLocaleString()} ${r.claimants === 1 ? 'wallet' : 'wallets'}</span></div>
+                <div>${cell(r.left, r.leftUsd, hasUsd, r.left > 0 || r.leftUsd > 0 ? 'text-amber-300' : 'text-zinc-200')}</div>
+                <div class="text-right text-xs text-zinc-400">${r.date}</div>
             </div>
-
-            <!-- Mobile -->
             <div class="md:hidden">
-                <div class="flex justify-between items-center mb-3">
-                    <span class="font-mono font-semibold">${h.month}</span>
-                    <span class="text-xs text-zinc-500">${recipients} wallets · ${date}</span>
+                <div class="flex justify-between items-baseline mb-3">
+                    <span class="font-mono font-semibold">${r.month}</span>
+                    <span class="text-xs text-zinc-400">Closed ${r.date}</span>
                 </div>
-                <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <p class="text-xs text-zinc-500 mb-1">NQV8</p>
-                        <p class="text-cyan-400 font-semibold">${nqv8Amount.toLocaleString()}</p>
-                        <div class="h-1 bg-zinc-700 rounded-full mt-1 overflow-hidden">
-                            <div class="h-full bg-cyan-400 rounded-full" style="width:${nqv8Bar}%"></div>
-                        </div>
-                    </div>
-                    <div>
-                        <p class="text-xs text-zinc-500 mb-1">USDC</p>
-                        <p class="text-emerald-400 font-semibold">$${usdcAmount.toFixed(2)}</p>
-                        <div class="h-1 bg-zinc-700 rounded-full mt-1 overflow-hidden">
-                            <div class="h-full bg-emerald-400 rounded-full" style="width:${usdcBar}%"></div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        `;
+                <dl class="grid grid-cols-2 gap-3">
+                    <div><dt class="text-xs text-zinc-400">Fees paid</dt><dd>${cell(r.fees, r.feesUsd, hasUsd, 'text-zinc-200')}</dd></div>
+                    <div><dt class="text-xs text-zinc-400">Pool</dt><dd>${cell(r.pool, r.poolUsd, hasUsd, 'text-cyan-400')}</dd></div>
+                    <div><dt class="text-xs text-zinc-400">Claimed</dt><dd>${cell(r.claimed, r.claimedUsd, hasUsd, 'text-zinc-200')}</dd></div>
+                    <div><dt class="text-xs text-zinc-400">Unclaimed</dt><dd>${cell(r.left, r.leftUsd, hasUsd, r.left > 0 || r.leftUsd > 0 ? 'text-amber-300' : 'text-zinc-200')}</dd></div>
+                    <div><dt class="text-xs text-zinc-400">Fee payers</dt><dd class="text-sm font-semibold text-zinc-200">${r.payers.toLocaleString()}</dd></div>
+                    <div><dt class="text-xs text-zinc-400">Wallets that claimed</dt><dd class="text-sm font-semibold text-zinc-200">${r.claimants.toLocaleString()}</dd></div>
+                </dl>
+            </div>`;
         grid.appendChild(row);
     }
 
-    // Show total at bottom
-    const totalNQV8 = visible.reduce((s, h) => s + parseFloat(ethers.utils.formatUnits(h.nqv8Distributed, 18)), 0);
-    const totalUSDC = visible.reduce((s, h) => s + parseFloat(ethers.utils.formatUnits(h.usdcDistributed, 6)), 0);
-
+    const sum = k => rows.reduce((t, r) => t + r[k], 0);
     const totals = document.createElement('div');
-    totals.className = 'border-t border-zinc-700 mt-3 pt-3 flex justify-between text-sm font-semibold px-1';
+    totals.className = 'border-t border-zinc-700 mt-3 pt-3 flex flex-wrap justify-between gap-2 text-sm font-semibold px-1';
     totals.innerHTML = `
-        <span class="text-zinc-400">Total (${visible.length} months shown)</span>
-        <span class="text-cyan-400">${totalNQV8.toLocaleString()} NQV8 + <span class="text-emerald-400">$${totalUSDC.toFixed(2)} USDC</span></span>
-    `;
+        <span class="text-zinc-400">Total claimed (${rows.length} ${rows.length === 1 ? 'month' : 'months'} shown)</span>
+        <span class="text-cyan-400">${nqText(sum('claimed'))}${sum('claimedUsd') > 0 || sum('poolUsd') > 0 ? ` <span class="text-emerald-400">+ ${usdText(sum('claimedUsd'))} USDC</span>` : ''}</span>`;
     grid.appendChild(totals);
+
+    const note = document.createElement('p');
+    note.className = 'text-xs text-zinc-400 leading-relaxed px-1';
+    note.textContent = 'The pool is 20% of the fees paid that month, plus anything carried over. Unclaimed is what has not been collected: a share that a staked wallet has yet to claim stays claimable, and the share of a wallet with nothing staked rolls into the next month\'s pool.';
+    grid.appendChild(note);
 }
 
 // ====================== EQUITY VALUATION ======================
