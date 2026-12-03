@@ -160,7 +160,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap">
-    <link rel="stylesheet" href="/public/styles.css?v=9df84ba94f">
+    <link rel="stylesheet" href="/public/styles.css?v=0c6a375be2">
 </head>
 
 <body class="bg-black text-white min-h-screen">
@@ -187,7 +187,7 @@
                 </div>
 
                 <!-- CENTER: Navigation -->
-                <div class="nq-nav hidden md:flex flex-1 justify-center items-center gap-2 xl:gap-5 text-[13px] xl:text-sm font-medium">
+                <div class="nq-nav hidden min-[1152px]:flex flex-1 justify-center items-center gap-2 xl:gap-5 text-[13px] xl:text-sm font-medium">
                     <a onclick="navigateTo('ecosystem')" class="hover:text-cyan-400 cursor-pointer whitespace-nowrap">NQVerse</a>
                     <a onclick="navigateTo('marketplace')" class="hover:text-cyan-400 cursor-pointer whitespace-nowrap">Marketplace</a>
                     <a onclick="navigateTo('tokenomics')" class="hover:text-cyan-400 cursor-pointer whitespace-nowrap">
@@ -251,7 +251,7 @@
                 </div>
 
                 <!-- Mobile menu button -->
-                <button onclick="toggleMobileMenu()" id="mobile-menu-btn" class="md:hidden ml-auto p-2 flex-shrink-0" aria-label="Menu" aria-controls="mobile-menu">
+                <button onclick="toggleMobileMenu()" id="mobile-menu-btn" class="min-[1152px]:hidden ml-auto md:ml-0 p-2 flex-shrink-0" aria-label="Menu" aria-controls="mobile-menu">
                     <i class="fa-solid fa-bars text-xl"></i>
                 </button>
 
@@ -269,7 +269,7 @@
     </button>
 </div>
 
-<div id="mobile-menu" class="hidden md:hidden bg-zinc-900 border-b border-zinc-800 px-6 py-4 space-y-4 sticky top-[72px] z-40">    
+<div id="mobile-menu" class="hidden min-[1152px]:hidden bg-zinc-900 border-b border-zinc-800 px-6 py-4 space-y-4 sticky top-[72px] z-40">    
     <a onclick="closeMobileMenu(); ecoA11yToggleMenu(event)" class="block py-2 hover:text-cyan-400 cursor-pointer"><i class="fa-solid fa-universal-access" aria-hidden="true"></i> Accessibility</a>
     <a onclick="navigateTo('ecosystem'); closeMobileMenu()" class="block py-2 hover:text-cyan-400 cursor-pointer"><i class="fa-solid fa-globe" aria-hidden="true"></i> NQVerse</a>
     <a onclick="navigateTo('marketplace'); closeMobileMenu()" class="block py-2 hover:text-cyan-400 cursor-pointer"><i class="fa-solid fa-store" aria-hidden="true"></i> Marketplace</a>
@@ -2220,13 +2220,6 @@
             </div>
         </section>
 
-        <div class="mt-6 bg-zinc-900 rounded-3xl p-6 md:p-8 flex flex-wrap items-center justify-between gap-4">
-            <div>
-                <h2 class="text-xl font-semibold text-white">Want this for your organization?</h2>
-                <p class="text-sm text-zinc-400 mt-1">Enterprise is not available yet. Tell us about your organization and we will be in touch when pilots open.</p>
-            </div>
-            <a href="mailto:jim@nqvate.com?subject=NQVate%20Enterprise%20early%20access" class="shrink-0 px-5 py-3 bg-cyan-400 text-black text-sm font-semibold rounded-xl hover:bg-cyan-300"><i class="fa-solid fa-envelope" aria-hidden="true"></i> Ask about early access</a>
-        </div>
     </div>
 
     <div id="advertise-page" class="max-w-6xl mx-auto pt-6 px-4 md:px-6 hidden">
