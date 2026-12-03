@@ -22814,7 +22814,7 @@ async function showCompanyAnalytics(companyId) {
 //
 // ▼ Paste the NQVateEscrowV4 address here after deploying it. While this is
 //   all zeros the site keeps using V3 for everything.
-const ESCROW_V4_ADDRESS = '0x0000000000000000000000000000000000000000';
+const ESCROW_V4_ADDRESS = '0x25e8962f2FD7fd19768352035152cE4e2DbE8e22';
 const ESCROW_ZERO_ID = '0x' + '0'.repeat(64);
 const ESCROW_CREATED_TOPIC = ethers.utils.id('EscrowCreated(bytes32,bytes32,address,address,uint256,uint64)');
 const escrowIdLooksRight = v => /^0x[0-9a-fA-F]{64}$/.test(String(v || '')) && v !== ESCROW_ZERO_ID;
