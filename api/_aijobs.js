@@ -16,7 +16,7 @@
 // of starting a second generation), and matches what the voucher already binds.
 
 import { initializeApp, getApps, cert } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { ethers } from 'ethers';
 import { getKind } from './_aikinds.js';
 import { gasOverrides } from './_gas.js';
@@ -109,6 +109,48 @@ export async function claimJob(jobId) {
         tx.update(ref, { status: 'running', startedAt: new Date(), attempts });
         return { id: ref.id, ...job, attempts, status: 'running' };
     });
+}
+
+// A long job is done in stages. Each stage saves what it produced on the job
+// (`progress`) and ends its invocation, so no single function call has to fit
+// the whole job inside its time limit, and a stage that fails is repeated on
+// its own instead of starting the job again.
+export const MAX_STAGES = 8;
+const plain = (v) => (v === undefined ? null : JSON.parse(JSON.stringify(v)));
+
+/**
+ * Run one stage of a claimed job.
+ * Returns { more: true } when the stage saved its progress and the job needs
+ * another invocation, or { result } when the job is finished.
+ * Throws what the runner throws; the caller records the failure.
+ */
+export async function runStage(jobId, job, payload) {
+    const spec = getKind(job.kind);
+    const ref  = jobRef(jobId);
+    const ctx  = {
+        uid:      job.uid || null,
+        progress: job.progress || null,
+        // Saved as plain data: the database refuses a field a model left out.
+        save:     async (progress) => { ctx.progress = plain(progress); await ref.update({ progress: ctx.progress }); },
+        // Another job's record, for a job that builds on an earlier one.
+        loadJob:  async (id) => { if (!id) return null; const s = await jobRef(id).get(); return s.exists ? s.data() : null; }
+    };
+
+    const out = await spec.run(payload, ctx);
+
+    if (out && out.__more === true) {
+        const stages = (job.stages || 0) + 1;
+        if (stages >= MAX_STAGES) throw new Error('This job did not finish in the stages it is allowed');
+        // Back to pending for the next stage. A finished stage is progress,
+        // not a failed attempt, so it is not counted as one.
+        await ref.update({ status: 'pending', stages, stagedAt: new Date(), startedAt: null, error: null, attempts: FieldValue.increment(-1) });
+        return { more: true };
+    }
+
+    const result = plain(out);
+    await completeJob(jobId, result);
+    await ref.update({ progress: null }).catch(() => {});
+    return { result };
 }
 
 export async function completeJob(jobId, result) {

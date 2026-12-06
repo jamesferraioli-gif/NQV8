@@ -13,7 +13,7 @@ export const config = { maxDuration: 300 };
 
 import { verifyCaller } from './_auth.js';
 import { getKind } from './_aikinds.js';
-import { jobRef, claimJob, completeJob, failJob } from './_aijobs.js';
+import { jobRef, claimJob, failJob, runStage } from './_aijobs.js';
 import { isRetryableAIError } from './_ai.js';
 
 export default async function handler(req, res) {
@@ -83,8 +83,14 @@ export default async function handler(req, res) {
 
         const started = Date.now();
         try {
-            const result = await spec.run(payload);
-            await completeJob(jobId, result);
+            const stage = await runStage(jobId, job, payload);
+            if (stage.more) {
+                // One stage is finished and saved. The caller asks again for
+                // the next one; if it has gone, the sweep does.
+                console.log(` ${job.kind} job ${jobId} finished a stage in ${Date.now() - started}ms`);
+                return res.status(200).json({ status: 'pending', more: true });
+            }
+            const result = stage.result;
             console.log(` ${job.kind} job ${jobId} done in ${Date.now() - started}ms (attempt ${job.attempts})`);
             return res.status(200).json({ status: 'done', result });
         } catch (e) {

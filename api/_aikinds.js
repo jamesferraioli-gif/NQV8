@@ -7,7 +7,7 @@
 // drift out of sync.
 
 import { callAnthropicJSON } from './_ai.js';
-import { runFlowmap } from './_plan.js';
+import { runFlowmap, runWriteUp } from './_plan.js';
 import { runDeck } from './_deck.js';
 
 export const AI_KINDS = {
@@ -19,9 +19,20 @@ export const AI_KINDS = {
         // can be retried by the sweep without the user paying again.
         storeInput: true,
         label: 'development plan',
-        // Two passes: an outline of the whole plan, then every part written
-        // up in full, in parallel. See _plan.js.
-        run: (input) => runFlowmap(input)
+        // Three stages, each its own invocation: the outline and blueprint,
+        // a check of the plan against the founder's text, then the parts
+        // written up in full, in parallel. See _plan.js.
+        run: (input, ctx) => runFlowmap(input, {}, ctx)
+    },
+
+    'write-up-phase': {
+        priceNQV8: 100,
+        tagWei: 4,
+        storeInput: true,
+        label: 'phase write-up',
+        // A full roadmap leaves its later phases at outline level. This
+        // writes one of them up when the founder reaches it. See _plan.js.
+        run: (input, ctx) => runWriteUp(input, {}, ctx)
     },
 
     'verify-metrics': {

@@ -15,7 +15,7 @@ export const config = { maxDuration: 300 };
 
 import { getKind } from './_aikinds.js';
 import {
-    jobsDb, jobRef, claimJob, completeJob, failJob, refundJob,
+    jobsDb, jobRef, claimJob, failJob, refundJob, runStage,
     MAX_ATTEMPTS, STALE_RUN_MS, STALE_PEND_MS
 } from './_aijobs.js';
 import { isRetryableAIError } from './_ai.js';
@@ -78,7 +78,10 @@ export default async function handler(req, res) {
 
             const stale = job.status === 'running'
                 ? ageMs(job.startedAt) > STALE_RUN_MS
-                : ageMs(job.createdAt) > STALE_PEND_MS && ageMs(job.finishedAt) > STALE_PEND_MS;
+                : ageMs(job.createdAt) > STALE_PEND_MS && ageMs(job.finishedAt) > STALE_PEND_MS
+                  // Between two stages the member's own browser asks for the
+                  // next one; the sweep steps in only if it has gone quiet.
+                  && ageMs(job.stagedAt) > STALE_PEND_MS;
             if (!stale) continue;
 
             // Cannot be retried without its input — refund instead of leaving
@@ -107,9 +110,8 @@ export default async function handler(req, res) {
 
             ran++;
             try {
-                const result = await spec.run(claimed.input || {});
-                await completeJob(doc.id, result);
-                actions.push({ jobId: doc.id, action: 'completed', attempt: claimed.attempts });
+                const stage = await runStage(doc.id, claimed, claimed.input || {});
+                actions.push({ jobId: doc.id, action: stage.more ? 'stage-done' : 'completed', attempt: claimed.attempts });
             } catch (e) {
                 const terminal = !isRetryableAIError(e);
                 await failJob(doc.id, e.message, { terminal });
