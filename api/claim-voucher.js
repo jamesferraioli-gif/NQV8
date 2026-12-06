@@ -30,7 +30,7 @@ const NQV8_DECIMALS            = 18;
 // price drift between the quote and the payment.
 // The frontend's NQV8_FEE in index.html mirrors these by hand — a static page
 // cannot import from api/.
-import { PURPOSE_PRICE_NQV8 } from './_aikinds.js';
+import { PURPOSE_PRICE_NQV8, PURPOSE_TAG_WEI, PURPOSE_TAG_FROM } from './_aikinds.js';
 
 const FEES_RECEIVED_TOPIC = ethers.utils.id('FeesReceived(address,uint256,uint256,uint256)');
 
@@ -41,7 +41,7 @@ export default async function handler(req, res) {
     if (!caller) return res.status(401).json({ error: 'Unauthorized' });
     if (!caller.uid) return res.status(403).json({ error: 'A signed-in user is required' });
 
-    const { txHash, purpose } = req.body || {};
+    const { txHash, purpose, signature } = req.body || {};
     if (!txHash || !purpose) return res.status(400).json({ error: 'txHash and purpose are required' });
     if (!PURPOSE_PRICE_NQV8[purpose]) return res.status(400).json({ error: `Unknown purpose: ${purpose}` });
     if (!/^0x[0-9a-fA-F]{64}$/.test(txHash)) return res.status(400).json({ error: 'Malformed txHash' });
@@ -61,7 +61,8 @@ export default async function handler(req, res) {
         // ── 2. Which wallet does this user own? ───────────────────────────
         const userDoc = await db.collection('users').doc(caller.uid).get();
         const wallet  = (userDoc.data()?.walletAddress || '').toLowerCase();
-        if (!wallet) return res.status(400).json({ error: 'No wallet on file for this account' });
+        const known   = [wallet].concat(Array.isArray(userDoc.data()?.walletHistory) ? userDoc.data().walletHistory : [])
+            .map(w => String(w || '').toLowerCase()).filter(w => /^0x[0-9a-f]{40}$/.test(w));
 
         // ── 3. The chain is the source of truth ───────────────────────────
         const provider = new ethers.providers.JsonRpcProvider(ARBITRUM_RPC);
@@ -69,6 +70,7 @@ export default async function handler(req, res) {
 
         if (!receipt)                 return res.status(404).json({ error: 'Transaction not found. It may still be pending.' });
         if (receipt.status !== 1)     return res.status(400).json({ error: 'That transaction failed on-chain' });
+
         // ── 4. Find the fee inside the transaction ────────────────────────
         // The proof of payment is the FeesReceived event from the rewards
         // contract, not who sent the transaction or what it was sent to. A
@@ -81,28 +83,58 @@ export default async function handler(req, res) {
         );
         if (!feeLog) return res.status(400).json({ error: 'That transaction is not a platform fee payment' });
 
-        // The payment must be this member's: either their wallet sent it, or
-        // the contract recorded their wallet as the payer.
+        // ── 5. Whose payment is it? ───────────────────────────────────────
+        // It is this member's if the wallet that sent it, or the wallet the
+        // contract recorded as the payer, is one this account has connected.
+        // Failing that, the member can prove it by signing a short message
+        // with the wallet that paid: only its owner can do that. The page's
+        // idea of which wallet is connected can be out of date; a signature
+        // cannot be.
         const sender = receipt.from.toLowerCase();
         const payer  = ('0x' + String(feeLog.topics[1] || '').slice(-40)).toLowerCase();
-        if (sender !== wallet && payer !== wallet) {
+        const signMessage = `NQVate: use payment ${txHash.toLowerCase()} for my account ${caller.uid}`;
+        let proven = known.includes(sender) || known.includes(payer);
+        if (!proven && typeof signature === 'string' && /^0x[0-9a-fA-F]{130}$/.test(signature)) {
+            try {
+                const signer = ethers.utils.verifyMessage(signMessage, signature).toLowerCase();
+                proven = signer === sender || signer === payer;
+            } catch (e) { /* not a signature we can read */ }
+        }
+        if (!proven) {
             const short = a => a.slice(0, 6) + '...' + a.slice(-4);
-            return res.status(403).json({ error: `That payment was made from ${short(payer)}, but the wallet saved on this account is ${short(wallet)}` });
+            return res.status(403).json({
+                error: `That payment was made from ${short(sender)}, but the wallet saved on this account is ${wallet ? short(wallet) : 'not set'}`,
+                needsSignature: true, signMessage, paidFrom: sender
+            });
         }
 
+        // ── 6. Is it the fee for this job? ────────────────────────────────
         // FeesReceived(address indexed payer, uint256 nqv8Amount, uint256 toOps, uint256 toPool)
         const decoded   = ethers.utils.defaultAbiCoder.decode(['uint256','uint256','uint256'], feeLog.data);
-        const paidNQV8  = parseFloat(ethers.utils.formatUnits(decoded[0], NQV8_DECIMALS));
+        const paidRaw   = decoded[0];
+        const paidNQV8  = parseFloat(ethers.utils.formatUnits(paidRaw, NQV8_DECIMALS));
 
         const requiredNQV8 = PURPOSE_PRICE_NQV8[purpose];
+        const priceRaw     = ethers.utils.parseUnits(String(requiredNQV8), NQV8_DECIMALS);
+        const exactRaw     = priceRaw.add(PURPOSE_TAG_WEI[purpose] || 0);
 
-        if (paidNQV8 < requiredNQV8) {
+        if (paidRaw.lt(priceRaw)) {
             return res.status(402).json({
                 error: `Payment too small for ${purpose}. Paid ${paidNQV8} NQV8, required ${requiredNQV8} NQV8.`
             });
         }
+        // The amount carries a mark saying which job it pays for (see
+        // PURPOSE_TAG_WEI). A fee paid for something else, a dispute or a
+        // posting, has no mark, or another job's, and is refused here.
+        // Payments from before the marks existed are let through on amount.
+        if (!paidRaw.eq(exactRaw)) {
+            const block = await provider.getBlock(receipt.blockNumber);
+            if (!block || block.timestamp >= PURPOSE_TAG_FROM) {
+                return res.status(402).json({ error: 'That payment was a fee for something else, so it cannot be used for this.' });
+            }
+        }
 
-        // ── 5. Burn the hash, then mint the voucher ───────────────────────
+        // ── 7. Burn the hash, then mint the voucher ───────────────────────
         try {
             await voucherRef.create({
                 txHash:     txHash.toLowerCase(),

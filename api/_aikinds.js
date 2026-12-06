@@ -14,6 +14,7 @@ export const AI_KINDS = {
 
     'generate-flowmap': {
         priceNQV8: 500,
+        tagWei: 1,
         // Small JSON input — safe to store on the job doc, so a dead worker
         // can be retried by the sweep without the user paying again.
         storeInput: true,
@@ -25,6 +26,7 @@ export const AI_KINDS = {
 
     'verify-metrics': {
         priceNQV8: 100,
+        tagWei: 2,
         // The input can carry three base64 documents, far past what a job
         // document can hold, so it is never stored. The runner retries a busy
         // upstream itself; a failure it cannot get past refunds the fee.
@@ -37,6 +39,7 @@ export const AI_KINDS = {
 
     'verify-docs': {
         priceNQV8: 1000,
+        tagWei: 3,
         // Input is three base64 documents — far past Firestore's ~1MB document
         // ceiling, so it is never persisted. A dead worker therefore cannot be
         // retried and the sweep refunds instead. The money is still safe,
@@ -130,3 +133,16 @@ export function getKind(kind) {
 export const PURPOSE_PRICE_NQV8 = Object.fromEntries(
     Object.entries(AI_KINDS).map(([k, v]) => [k, v.priceNQV8])
 );
+
+/**
+ * What a fee was paid for is written into the amount itself. Each paid job
+ * adds its own few wei (billionths of a billionth of one NQV8) to its price,
+ * so a payment says which job it is for and cannot be used for anything else:
+ * a 1,000 NQV8 dispute fee is not a 1,000 NQV8 verification, and a 100 NQV8
+ * posting fee is not a 100 NQV8 deck. Mirrors NQV8_FEE_TAG in index.html.
+ */
+export const PURPOSE_TAG_WEI = Object.fromEntries(
+    Object.entries(AI_KINDS).map(([k, v]) => [k, v.tagWei])
+);
+/** Payments confirmed before this moment predate the marks and are accepted on amount alone. */
+export const PURPOSE_TAG_FROM = Date.parse('2026-12-08T17:00:00Z') / 1000;
