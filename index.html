@@ -4558,6 +4558,7 @@ async function submitMetricsVerification() {
 
     try {
         // Pay the metrics verification fee in NQV8
+        if (!(await feeWalletReady())) { btn.disabled = false; btn.textContent = `Pay ${NQV8_FEE.VERIFY_METRICS} NQV8 & Verify`; return; }
         const metricsNQV8Amount = NQV8_FEE.VERIFY_METRICS;
         const nqv8Raw = await nqv8Contract.balanceOf(connectedAddress);
         const nqv8Bal = parseFloat(ethers.utils.formatUnits(nqv8Raw, 18));
@@ -5510,6 +5511,41 @@ async function claimVoucher(txHash, purpose) {
     return d.voucher;
 }
 
+// ── Paying from the right wallet ─────────────────────────────────────────
+// The server only accepts a fee that was paid from the wallet saved on the
+// member's account. The wallet app can be switched to another account
+// without this page hearing about it, so the two are compared, and brought
+// into line, immediately before any fee is taken. Returns false if the
+// member chose to stop.
+async function feeWalletReady() {
+    if (!currentUser || !signer || typeof signer.getAddress !== 'function') return true;
+    let active = '';
+    try { active = String(await signer.getAddress() || ''); } catch (e) { return true; }
+    if (!active) return true;
+    const low = active.toLowerCase(), short = a => a.slice(0, 6) + '...' + a.slice(-4);
+    let onFile = String(currentUser.walletAddress || '').toLowerCase();
+    try {
+        const d = await db.collection('users').doc(currentUser.uid).get();
+        if (d.exists) onFile = String((d.data() || {}).walletAddress || '').toLowerCase();
+    } catch (e) { /* fall back to what this page last saw */ }
+    if (onFile && onFile !== low &&
+        !(await nqConfirm(`Your wallet app is on ${short(active)}. The wallet saved on your NQVate account is ${short(onFile)}.\n\nNo payment has been taken.\n\nChoose OK to pay from ${short(active)} and make it your account's wallet.\n\nChoose Cancel to stop, switch accounts in your wallet app, and try again.`))) return false;
+    if (onFile !== low || String(connectedAddress || '').toLowerCase() !== low) {
+        connectedAddress = active;
+        await onWalletConnected();          // saves it to the account and redraws the balances
+    }
+    return true;
+}
+
+// A fee that was paid but never turned into a job is remembered on this
+// device, so the next attempt uses it instead of charging again.
+const paidKey = purpose => 'nqvPaid:' + purpose + ':' + (currentUser ? currentUser.uid : '');
+function paidPending(purpose) {
+    try { const v = JSON.parse(localStorage.getItem(paidKey(purpose)) || 'null'); return v && /^0x[0-9a-fA-F]{64}$/.test(v.tx) ? v.tx : null; } catch (e) { return null; }
+}
+function paidPendingSet(purpose, tx) { try { localStorage.setItem(paidKey(purpose), JSON.stringify({ tx, at: Date.now() })); } catch (e) { /* private window */ } }
+function paidPendingClear(purpose) { try { localStorage.removeItem(paidKey(purpose)); } catch (e) { /* nothing to clear */ } }
+
 // Minimum length for any user-submitted free-text field.
 // Returns true and alerts if the text is too short.
 const MIN_TEXT_LENGTH = 10;
@@ -6059,13 +6095,17 @@ async function onWalletConnected() {
     // Fetch and display on-chain balances
     await refreshOnChainBalances();
 
-    // Listen for account/chain changes
-    if (window.ethereum) {
-        window.ethereum.on('accountsChanged', (accounts) => {
+    // Listen for account/chain changes, on the wallet actually in use (which
+    // is not always window.ethereum) and only once per wallet.
+    for (const src of [typeof provider !== 'undefined' && provider && provider.provider, window.ethereum]) {
+        if (!src || typeof src.on !== 'function' || src.__nqvListening) continue;
+        src.__nqvListening = true;
+        src.on('accountsChanged', (accounts) => {
+            if (!accounts || !accounts.length || String(accounts[0]).toLowerCase() === String(connectedAddress || '').toLowerCase()) return;
             connectedAddress = accounts[0];
             onWalletConnected();
         });
-        window.ethereum.on('chainChanged', () => window.location.reload());
+        src.on('chainChanged', () => window.location.reload());
     }
     const walletLabel = document.getElementById('dropdown-wallet-label');
     if (walletLabel) walletLabel.textContent = 'Disconnect Wallet';
@@ -6628,6 +6668,7 @@ async function recordProtocolFee(amount, feeType, txHash, currency = 'USDC') {
 
             try {
                 const verifNQV8Amount = NQV8_FEE.VERIFY_DOCS;
+                if (!(await feeWalletReady())) { btn.innerHTML = originalText; btn.disabled = false; return; }
 
                 const nqv8Raw = await nqv8Contract.balanceOf(connectedAddress);
                 const nqv8Bal = parseFloat(ethers.utils.formatUnits(nqv8Raw, 18));
@@ -17488,14 +17529,21 @@ async function submitNewFlowMap(useAI = false) {
     const btnFree = document.getElementById('create-flowmap-btn');
     if (btnAI)   btnAI.disabled   = true;
     if (btnFree) btnFree.disabled = true;
+    flowmapLock(true);                      // nothing on the form changes while this runs
 
     try {
         let nodes = [];
 
         if (useAI) {
+            const nqv8Amount = NQV8_FEE.FLOWMAP;
+            if (!(await feeWalletReady())) return;
+            // A payment already made for a plan that never started is used
+            // first, so nobody is charged twice.
+            let _txHash10 = paidPending('generate-flowmap');
+            if (_txHash10) setStatus('Using the payment you already made. You are not being charged again.');
+            else {
             // Pay the flow-map fee (NQV8_FEE.FLOWMAP)
             if (btnAI) btnAI.textContent = 'Paying...';
-            const nqv8Amount = NQV8_FEE.FLOWMAP;
             const nqv8Raw = await nqv8Contract.balanceOf(connectedAddress);
             const nqv8Bal = parseFloat(ethers.utils.formatUnits(nqv8Raw, 18));
             if (nqv8Bal < nqv8Amount) {
@@ -17514,11 +17562,12 @@ async function submitNewFlowMap(useAI = false) {
             const rewardsContractRW7 = new ethers.Contract(REWARDS_CONTRACT_ADDRESS, REWARDS_ABI, signer);
             const _feeTx7 = await rewardsContractRW7.payNQV8Fee(connectedAddress, amountRaw);
             await confirmTx(_feeTx7);
-            const _txHash10 = _feeTx7.hash;
+            _txHash10 = _feeTx7.hash;
             if (!_txHash10) throw new Error('Payment did not confirm');
-            window._planJobId = String(_txHash10).toLowerCase();      // the job is filed under its payment
-
+            paidPendingSet('generate-flowmap', _txHash10);
             await recordProtocolFee(nqv8Amount, 'flow-map-generation', _txHash10, 'NQV8');
+            }
+            window._planJobId = String(_txHash10).toLowerCase();      // the job is filed under its payment
 
             setStatus('Claude is writing your plan. This takes 2 to 3 minutes — keep this window open.');
             if (btnAI) btnAI.textContent = 'Generating...';
@@ -17527,7 +17576,14 @@ async function submitNewFlowMap(useAI = false) {
             const compDoc = await db.collection('companies').doc(selectedFlowmapProjectId).get();
             const companyName = compDoc.data()?.name || '';
 
-            const _voucherFlow = await claimVoucher(_txHash10, 'generate-flowmap');
+            let _voucherFlow;
+            try { _voucherFlow = await claimVoucher(_txHash10, 'generate-flowmap'); }
+            catch (e) {
+                if (/already been used/i.test(e.message)) { paidPendingClear('generate-flowmap'); throw new Error('That payment was already used for an earlier plan. Click the button again to start a new one.'); }
+                if (/different wallet|was made from/i.test(e.message)) throw new Error(e.message + '. Your payment is saved on this device. Switch your wallet app to the wallet that paid, then click the button again. You will not be charged twice.');
+                throw e;
+            }
+            paidPendingClear('generate-flowmap');   // the payment is now a job; a failed job is retried or refunded on the server
             const parsed = await runPaidAIJob({
                 kind:    'generate-flowmap',
                 voucher: _voucherFlow,
@@ -17587,7 +17643,17 @@ async function submitNewFlowMap(useAI = false) {
     } finally {
         if (btnAI)   { btnAI.disabled   = false; btnAI.textContent   = 'AI (500 NQV8)'; }
         if (btnFree) { btnFree.disabled = false; btnFree.textContent = 'Start Blank'; }
+        flowmapLock(false);
     }
+}
+
+/// While a plan is being paid for and written, the form cannot be edited
+/// and Back is off. The window can still be closed: the plan carries on and
+/// is offered the next time Studio is opened.
+function flowmapLock(on) {
+    document.querySelectorAll('#flowmap-step-2 input, #flowmap-step-2 select, #flowmap-step-2 textarea').forEach(el => { el.disabled = on; el.style.opacity = on ? '0.6' : ''; });
+    const back = document.querySelector('#flowmap-step-2 button[onclick="flowmapGoToStep1()"]');
+    if (back) { back.disabled = on; back.style.opacity = on ? '0.5' : ''; }
 }
 
 function showRegenerateModal() {
@@ -22260,6 +22326,7 @@ window.addEventListener('resize', () => {
 // typed, pasted, or brought in from a file. The file is read here in the
 // browser and never uploaded anywhere; only the text in the box is sent.
 const PLAN_DESC_MAX = 60000;      // must match DESCRIPTION_MAX in api/_plan.js
+const PLAN_DOCX_MAX = 25 * 1024 * 1024;     // the most a Word file's text part may unpack to
 
 function planDescCount(note) {
     const box = document.getElementById('flowmap-description'), out = document.getElementById('flowmap-desc-count');
@@ -22297,7 +22364,20 @@ async function planDocxText(buffer) {
     if (entry.method === 0) xml = dec.decode(packed);
     else if (entry.method === 8) {
         if (typeof DecompressionStream === 'undefined') throw new Error('This browser cannot open Word files. Paste the text in instead.');
-        xml = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+        // Unpacked a piece at a time and stopped at the limit, so a small file
+        // built to unpack into gigabytes cannot freeze the page.
+        const reader = new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+        const parts = []; let total = 0;
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value.length;
+            if (total > PLAN_DOCX_MAX) { try { await reader.cancel(); } catch (e) { /* already closed */ } throw new Error('That Word file is too large to read here. Paste the text in instead.'); }
+            parts.push(value);
+        }
+        const all = new Uint8Array(total); let o = 0;
+        for (const p of parts) { all.set(p, o); o += p.length; }
+        xml = dec.decode(all);
     } else throw new Error('That Word file is packed in a way that cannot be read here. Paste the text in instead.');
 
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
