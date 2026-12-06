@@ -192,11 +192,15 @@ export function buildSnapshot(raw, now = Date.now()) {
     });
 
     // ── Companies ──────────────────────────────────────────────────────────
-    // Only companies that are live or verified become planets. A Studio
-    // project someone is still planning is theirs to reveal, not the map's.
+    // A company becomes a planet when it is live, verified, or has put a
+    // public posting on the Marketplace. A Studio project someone is still
+    // planning, with nothing posted, is theirs to reveal, not the map's.
+    const posted = new Set(subprojects
+        .filter(p => (p.type === 'build' || p.type === 'fund') && !p.planNode && !p.isPrivate)
+        .map(p => p.companyId || p.projectId).filter(Boolean));
     const list = [...companies.entries()]
         .map(([id, c]) => ({ id, ...c }))
-        .filter(c => c.projectStatus === 'live' || c.verificationStatus === 'verified')
+        .filter(c => c.projectStatus === 'live' || c.verificationStatus === 'verified' || (posted.has(c.id) && c.projectStatus !== 'inactive'))
         .sort((a, b) => secs(a.createdAt) - secs(b.createdAt) || a.id.localeCompare(b.id));
 
     const planets = list.map(c => ({
