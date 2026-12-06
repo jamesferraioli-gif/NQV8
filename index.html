@@ -5562,7 +5562,7 @@ async function feeWalletReady() {
         if (d.exists) onFile = String((d.data() || {}).walletAddress || '').toLowerCase();
     } catch (e) { /* fall back to what this page last saw */ }
     if (onFile && onFile !== low &&
-        !(await nqConfirm(`Your wallet app is on ${short(active)}. The wallet saved on your NQVate account is ${short(onFile)}.\n\nNo payment has been taken.\n\nChoose OK to pay from ${short(active)} and make it your account's wallet.\n\nChoose Cancel to stop, switch accounts in your wallet app, and try again.`))) return false;
+        !(await nqConfirm(`Your wallet app is on ${short(active)}. The wallet saved on your NQVate account is ${short(onFile)}.\n\nNo payment has been taken.\n\nChoose Continue to pay from ${short(active)} and make it your account's wallet.\n\nChoose Cancel to stop, switch accounts in your wallet app, and try again.`))) return false;
     if (onFile !== low || String(connectedAddress || '').toLowerCase() !== low) {
         connectedAddress = active;
         await onWalletConnected();          // saves it to the account and redraws the balances
@@ -9527,7 +9527,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                     `Claude Review\n\n${review.summary}\n\n` +
                     `${review.missingItems.length > 0 ? 'Potentially missing:\n• ' + review.missingItems.join('\n• ') + '\n\n' : ''}` +
                     `Recommendation: ${recLabel}\n\n` +
-                    `${review.recommendation === 'approve' ? 'Click OK to submit.' : 'Click OK to submit anyway, or Cancel to revise your submission.'}`
+                    `${review.recommendation === 'approve' ? 'Click Continue to submit.' : 'Click Continue to submit anyway, or Cancel to revise your submission.'}`
                 );
                 if (!proceed) return;
             }
@@ -14490,7 +14490,7 @@ function showImproveSuggestionsModal(original, improved, changes, onConfirm, tim
 
     const modal = document.createElement('div');
     modal.id = 'improve-suggestions-modal';
-    modal.className = 'fixed inset-0 bg-black/95 flex items-center justify-center z-[999999] overflow-auto';
+    modal.className = 'fixed inset-0 bg-black/95 flex items-start justify-center z-[999999] overflow-y-auto py-6';
     // Close on click outside
     modal.addEventListener('click', (e) => {
         if (e.target === modal) {
@@ -14501,7 +14501,7 @@ function showImproveSuggestionsModal(original, improved, changes, onConfirm, tim
     });
 
     modal.innerHTML = `
-        <div class="bg-zinc-900 border border-zinc-700 rounded-3xl p-6 md:p-8 w-full max-w-3xl mx-4 my-8">
+        <div class="bg-zinc-900 border border-zinc-700 rounded-3xl p-6 md:p-8 w-full max-w-3xl mx-4 my-auto">
             <div class="flex items-center justify-between mb-2">
                 <div class="flex items-center gap-3">
                     <span class="text-3xl"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i></span>
@@ -17654,7 +17654,7 @@ async function submitNewFlowMap(useAI = false) {
         if (existingSnap.size > 0 && useAI) {
             const choice = await nqConfirm(
                 `This project already has ${existingSnap.size} plan nodes.\n\n` +
-                `OK = Replace all existing nodes with the new AI plan\n` +
+                `Continue = Replace all existing nodes with the new AI plan\n` +
                 `Cancel = Add new nodes alongside existing ones`
             );
             if (choice) {
@@ -21789,7 +21789,7 @@ async function studioAct(id, act) {
     if (!n) return;
     if (act === 'open') return showFlowNodeModal(n);
     if (act === 'post') {
-        if (planOutlined(n) && !await nqConfirm(`"${n.title}" is only outlined. It has no deliverables or "done when" checks yet, so a builder would be bidding on a one-line summary.\n\nChoose OK to post it anyway.\n\nChoose Cancel, then use "Write up this phase" above the board to have it written up first.`)) return;
+        if (planOutlined(n) && !await nqConfirm(`"${n.title}" is only outlined. It has no deliverables or "done when" checks yet, so a builder would be bidding on a one-line summary.\n\nChoose Continue to post it anyway.\n\nChoose Cancel, then use "Write up this phase" above the board to have it written up first.`)) return;
         return postNodeToMarketplace(id, n.title || '');
     }
     if (act === 'view') return n.marketplacePostId ? openMarketplacePosting(n.marketplacePostId) : null;
@@ -24678,6 +24678,10 @@ async function planRecover() {
             if (skipped.includes(doc.id)) continue;
             const have = await db.collection('subprojects').where('planJobId', '==', doc.id).limit(1).get();
             if (!have.empty) continue;
+            // A newer plan has been saved on this project since this one finished: it was replaced, not lost.
+            const project = await db.collection('companies').doc(cid).get();
+            const newer = project.exists && project.data().studioPlan && project.data().studioPlan.generatedAt;
+            if (newer && nqvSecs(job.finishedAt) * 1000 < newer) continue;
             if (!await nqConfirm(`Your development plan for ${job.input.name || 'your project'} finished after you left the page.\n\nAdd its ${nodes.length} parts to the board now?`)) {
                 try { localStorage.setItem('nqvPlanSkipped', JSON.stringify(skipped.concat([doc.id]).slice(-20))); } catch (e) {}
                 continue;
