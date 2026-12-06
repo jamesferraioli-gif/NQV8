@@ -12988,11 +12988,16 @@ async function submitCreateProject() {
             createdAt: firebase.firestore.FieldValue.serverTimestamp()
         };
 
-        await db.collection("companies").add(projectData);
+        const created = await db.collection("companies").add(projectData);
 
         alert("Project created. You can now attach marketplace postings to it.");
         hideCreateProjectModal();
         loadProfileData();
+        // Studio keeps its own list of projects. Add the new one to it and open it,
+        // so it does not take leaving the page and coming back to see it.
+        if (created && created.id) currentStudioProjectId = created.id;
+        if (typeof loadStudioProjectList === 'function') loadStudioProjectList();
+        if (typeof loadGrowTab === 'function') loadGrowTab();
     } catch (e) {
         alert("Failed to create project: " + e.message);
     }
