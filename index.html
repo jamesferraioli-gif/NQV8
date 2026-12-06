@@ -17413,6 +17413,7 @@ async function showNewFlowMapModal() {
     document.getElementById('flowmap-step-2').classList.add('hidden');
     document.getElementById('flowmap-modal-status').classList.add('hidden');
     document.getElementById('flowmap-description').value = '';
+    planDescCount('');
     document.getElementById('flowmap-stack').value = '';
 
     // Populate project list
@@ -17598,6 +17599,7 @@ function showRegenerateModal() {
     document.getElementById('flowmap-step-2').classList.remove('hidden');
     document.getElementById('flowmap-modal-status').classList.add('hidden');
     document.getElementById('flowmap-description').value = '';
+    planDescCount('');
     document.getElementById('flowmap-stack').value = '';
     document.getElementById('flowmap-selected-label').textContent = 'Adding AI nodes to current project';
 }
@@ -22253,6 +22255,120 @@ window.addEventListener('resize', () => {
     if (page && box && !page.classList.contains('hidden') && Math.abs((box.clientWidth || 0) - ENT.w) > 8) entRender();
 });
 
+// ====================== PLAN DESCRIPTION: LONG TEXT AND FILES ======================
+// The description a plan is written from can be a whole design document:
+// typed, pasted, or brought in from a file. The file is read here in the
+// browser and never uploaded anywhere; only the text in the box is sent.
+const PLAN_DESC_MAX = 60000;      // must match DESCRIPTION_MAX in api/_plan.js
+
+function planDescCount(note) {
+    const box = document.getElementById('flowmap-description'), out = document.getElementById('flowmap-desc-count');
+    if (!box || !out) return;
+    const n = box.value.length;
+    out.textContent = `${n.toLocaleString()} of ${PLAN_DESC_MAX.toLocaleString()} characters` + (n >= PLAN_DESC_MAX ? '. That is the limit.' : '');
+    const msg = document.getElementById('flowmap-desc-note');
+    if (msg && note !== undefined) { msg.textContent = note || ''; msg.classList.toggle('hidden', !note); }
+}
+
+/// The text of a Word (.docx) file. A .docx is a zip holding the document
+/// as XML; this finds that one entry, unpacks it with the browser's own
+/// decompressor, and reads the paragraphs, headings, lists and tables.
+async function planDocxText(buffer) {
+    const bytes = new Uint8Array(buffer), view = new DataView(buffer);
+    let end = -1;
+    for (let i = bytes.length - 22; i >= 0 && i >= bytes.length - 66000; i--) if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
+    if (end < 0) throw new Error('That does not look like a Word .docx file.');
+    const count = view.getUint16(end + 10, true);
+    let at = view.getUint32(end + 16, true), entry = null;
+    const dec = new TextDecoder();
+    for (let i = 0; i < count && at + 46 <= bytes.length; i++) {
+        if (view.getUint32(at, true) !== 0x02014b50) break;
+        const nameLen = view.getUint16(at + 28, true), extraLen = view.getUint16(at + 30, true), commentLen = view.getUint16(at + 32, true);
+        if (dec.decode(bytes.subarray(at + 46, at + 46 + nameLen)) === 'word/document.xml') {
+            entry = { method: view.getUint16(at + 10, true), size: view.getUint32(at + 20, true), offset: view.getUint32(at + 42, true) };
+            break;
+        }
+        at += 46 + nameLen + extraLen + commentLen;
+    }
+    if (!entry) throw new Error('That does not look like a Word .docx file.');
+    const start = entry.offset + 30 + view.getUint16(entry.offset + 26, true) + view.getUint16(entry.offset + 28, true);
+    const packed = bytes.subarray(start, start + entry.size);
+    let xml;
+    if (entry.method === 0) xml = dec.decode(packed);
+    else if (entry.method === 8) {
+        if (typeof DecompressionStream === 'undefined') throw new Error('This browser cannot open Word files. Paste the text in instead.');
+        xml = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+    } else throw new Error('That Word file is packed in a way that cannot be read here. Paste the text in instead.');
+
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) throw new Error('That Word file could not be read. Paste the text in instead.');
+    const kids = n => [...n.childNodes].filter(c => c.nodeType === 1);
+    const attr = (n, name) => n.getAttribute('w:' + name) || n.getAttributeNS('http://schemas.openxmlformats.org/wordprocessingml/2006/main', name) || '';
+    const first = (n, name) => kids(n).find(c => c.localName === name);
+    const runText = n => {
+        let t = '';
+        for (const c of kids(n)) {
+            if (c.localName === 't') t += c.textContent;
+            else if (c.localName === 'tab') t += '\t';
+            else if (c.localName === 'br' || c.localName === 'cr') t += '\n';
+            else if (c.localName !== 'pPr' && c.localName !== 'rPr' && c.localName !== 'del') t += runText(c);
+        }
+        return t;
+    };
+    const para = p => {
+        const text = runText(p).trim();
+        if (!text) return '';
+        const ppr = first(p, 'pPr'), style = ppr && first(ppr, 'pStyle') ? attr(first(ppr, 'pStyle'), 'val') : '';
+        const h = /^heading\s*(\d)/i.exec(style);
+        if (h) return '#'.repeat(Math.min(6, +h[1])) + ' ' + text;
+        if (/^title$/i.test(style)) return '# ' + text;
+        if (ppr && first(ppr, 'numPr') || /^list/i.test(style)) return '- ' + text;
+        return text;
+    };
+    const lines = [];
+    const walk = n => {
+        for (const c of kids(n)) {
+            if (c.localName === 'p') { const t = para(c); if (t) lines.push(t); }
+            else if (c.localName === 'tbl') {
+                for (const row of kids(c).filter(r => r.localName === 'tr'))
+                    lines.push(kids(row).filter(x => x.localName === 'tc').map(cell => kids(cell).filter(x => x.localName === 'p').map(runText).join(' ').trim()).join(' | '));
+            } else if (c.localName !== 'sectPr') walk(c);
+        }
+    };
+    const body = doc.getElementsByTagNameNS('*', 'body')[0];
+    if (!body) throw new Error('That Word file has no text in it.');
+    walk(body);
+    return lines.join('\n\n');
+}
+
+async function planImportFile(input) {
+    const file = input && input.files && input.files[0];
+    if (input) input.value = '';
+    if (!file) return;
+    const box = document.getElementById('flowmap-description');
+    const name = String(file.name || '').toLowerCase();
+    let text;
+    try {
+        if (file.size > 10 * 1024 * 1024) throw new Error('That file is over 10 MB. Paste the text in instead.');
+        if (/\.docx$/.test(name)) text = await planDocxText(await file.arrayBuffer());
+        else if (/\.(txt|md|markdown|text)$/.test(name) || /^text\//.test(file.type || '')) text = await file.text();
+        else if (/\.pdf$/.test(name)) throw new Error('PDF files cannot be read here. Open the PDF, copy its text and paste it into the box.');
+        else if (/\.doc$/.test(name)) throw new Error('Older .doc files cannot be read here. Save it as .docx in Word, or paste the text into the box.');
+        else throw new Error('Use a Word (.docx), text (.txt) or Markdown (.md) file, or paste the text into the box.');
+        text = String(text || '').replace(/\r\n?/g, '\n').replace(/ /g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+        if (!text) throw new Error('No text was found in that file.');
+    } catch (e) { return planDescCount(e.message); }
+
+    const typed = box.value.trim();
+    if (typed && typed !== text && !(await nqConfirm(`Replace what is in the box with "${file.name}"?\n\nChoose Cancel to keep what you typed and add the file after it.`))) text = typed + '\n\n' + text;
+    const full = text.length;
+    box.value = text.slice(0, PLAN_DESC_MAX);
+    planDescCount(full > PLAN_DESC_MAX
+        ? `"${file.name}" is ${full.toLocaleString()} characters. The first ${PLAN_DESC_MAX.toLocaleString()} were kept. Trim the document to the parts that matter most, or the plan will not see the rest.`
+        : `"${file.name}" added (${full.toLocaleString()} characters). Read it over and edit anything before you continue.`);
+    box.scrollTop = 0;
+}
+
 // ====================== ARBITRATION PANEL (COMING SOON) ======================
 // Today Claude decides disputes. The plan is for a panel of NQVate members to
 // take that over. This is the one place that explains it; the dispute screens
@@ -24140,6 +24256,7 @@ async function pdgRoadmap() {
     pdgEl('flowmap-modal-status').classList.add('hidden');
     pdgEl('flowmap-stack').value = '';
     pdgEl('flowmap-description').value = description;
+    planDescCount('');
     pdgEl('flowmap-selected-label').textContent = `Plan for ${b.companyName}, built from your workbook. Check the description, then choose how to start.`;
 }
 
@@ -26015,9 +26132,21 @@ async function showsAdminRemove(postId) {
             <input aria-label="What already exists" id="flowmap-existing" maxlength="300" placeholder="What already exists? (optional — a design, a landing page, a database…)"
                    class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-5 py-3 outline-none text-sm mb-4">
 
-            <textarea aria-label="Describe what you are building" id="flowmap-description" rows="6" maxlength="6000"
-                      placeholder="Describe what you're building. What does it do? Who is it for? What must it be able to do on day one? What is special about it? The more you say here, the more specific the plan — a few paragraphs is ideal."
-                      class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-5 py-4 outline-none text-sm mb-4"></textarea>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <label for="flowmap-description" class="text-sm font-semibold">What you are building</label>
+                <label class="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-semibold cursor-pointer">
+                    <i class="fa-solid fa-file-arrow-up" aria-hidden="true"></i> Add a document
+                    <input type="file" class="hidden" accept=".docx,.txt,.md,.markdown,text/plain,text/markdown" onchange="planImportFile(this)">
+                </label>
+            </div>
+            <textarea id="flowmap-description" rows="10" maxlength="60000" oninput="planDescCount('')"
+                      placeholder="Describe what you're building, or paste in a whole design document. What does it do? Who is it for? What must it be able to do on day one? What is special about it? The more you give, the more specific the plan."
+                      class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-5 py-4 outline-none text-sm mb-1" style="resize:vertical;min-height:9rem;max-height:60vh"></textarea>
+            <div class="flex flex-wrap justify-between gap-2 mb-4 text-xs text-zinc-400">
+                <span>A few paragraphs is enough. A full design document fits too: Word (.docx), text or Markdown.</span>
+                <span id="flowmap-desc-count" aria-live="polite">0 of 60,000 characters</span>
+            </div>
+            <p id="flowmap-desc-note" role="status" class="hidden mb-4 px-4 py-3 rounded-2xl bg-zinc-800 text-sm text-zinc-200"></p>
 
             <p class="text-xs text-zinc-400 mb-4">With AI, Claude writes a full plan in 2 to 3 minutes: the architecture, phases, 10 to 22 parts each with deliverables, checkable “done when” criteria, build steps and an estimate, plus the risks and the decisions you still need to make. Refunded automatically if it cannot be completed.</p>
             <div id="flowmap-modal-status" class="hidden mb-4 p-4 rounded-2xl bg-zinc-800 text-sm text-zinc-300 text-center"></div>
