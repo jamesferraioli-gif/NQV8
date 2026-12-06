@@ -70,7 +70,8 @@ export default async function handler(req, res) {
         if (!receipt)                 return res.status(404).json({ error: 'Transaction not found. It may still be pending.' });
         if (receipt.status !== 1)     return res.status(400).json({ error: 'That transaction failed on-chain' });
         if (receipt.from.toLowerCase() !== wallet) {
-            return res.status(403).json({ error: 'That payment was made from a different wallet' });
+            const short = a => a.slice(0, 6) + '...' + a.slice(-4);
+            return res.status(403).json({ error: `That payment was made from ${short(receipt.from)}, but the wallet saved on this account is ${short(wallet)}` });
         }
         if ((receipt.to || '').toLowerCase() !== REWARDS_CONTRACT_ADDRESS.toLowerCase()) {
             return res.status(400).json({ error: 'That transaction is not a platform fee payment' });
