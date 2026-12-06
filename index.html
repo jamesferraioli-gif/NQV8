@@ -4818,11 +4818,24 @@ async function runPaidAIJob({ kind, voucher, input, onProgress, timeoutMs = 3000
     // Kick off the worker. Deliberately not awaited for its body: this request
     // may run for minutes and we do not want the UI bound to it. For a kind
     // whose input is too large to persist, it has to travel with this call.
-    fetch('/api/ai-job-run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-        body: JSON.stringify({ jobId, input })
-    }).catch(e => console.warn('ai-job-run dispatch failed, sweep will pick it up:', e.message));
+    //
+    // A long job is done in stages. Each call does one and answers
+    // { more: true } when another is needed, so the next is asked for here.
+    // If this page goes away mid-job, the sweep asks instead.
+    (async () => {
+        for (let stage = 0; stage < 8; stage++) {
+            let answer = null;
+            try {
+                const r = await fetch('/api/ai-job-run', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${stage ? await authToken() : token}` },
+                    body: JSON.stringify(stage ? { jobId } : { jobId, input })
+                });
+                answer = await r.json();
+            } catch (e) { console.warn('ai-job-run dispatch failed, sweep will pick it up:', e.message); return; }
+            if (!answer || answer.more !== true) return;
+        }
+    })();
 
     // Watch the job document.
     return await new Promise((resolve, reject) => {
@@ -4843,7 +4856,7 @@ async function runPaidAIJob({ kind, voucher, input, onProgress, timeoutMs = 3000
             .onSnapshot(snap => {
                 const job = snap.data();
                 if (!job) return;
-                if (onProgress) onProgress(job.status);
+                if (onProgress) onProgress(job.status, job);
                 if (job.status === 'done')     return finish(resolve, job.result);
                 if (job.status === 'refunded') return finish(reject, new Error(
                     `${job.error || 'Generation failed'} — your ${job.priceNQV8} NQV8 has been refunded.`
@@ -4993,6 +5006,7 @@ const NQV8_FEE = {
     POST:            100,   // bounties, build requests, funding requests, equity listings
     VERIFY_METRICS:  100,   // metrics verification + investor deck
     FLOWMAP:         500,   // AI flow map generation
+    WRITEUP:         100,   // writing up one later phase of a full roadmap
     VERIFY_DOCS:    1000,   // entity verification
     DISPUTE:        1000    // dispute filing
 };
@@ -5525,7 +5539,7 @@ async function claimVoucher(txHash, purpose) {
 // What a fee is for is written into its amount: each paid job adds its own
 // few wei to its price, so the server can tell a plan payment from a posting
 // or dispute fee of the same size. Mirrors PURPOSE_TAG_WEI in api/_aikinds.js.
-const NQV8_FEE_TAG = { 'generate-flowmap': 1, 'verify-metrics': 2, 'verify-docs': 3 };
+const NQV8_FEE_TAG = { 'generate-flowmap': 1, 'verify-metrics': 2, 'verify-docs': 3, 'write-up-phase': 4 };
 function feeRaw(nqv8Amount, purpose) {
     return ethers.utils.parseUnits(String(nqv8Amount), 18).add(NQV8_FEE_TAG[purpose] || 0);
 }
@@ -17418,6 +17432,7 @@ async function addFlowNode() {
             planNode: true,
             nodeOrder: snap.size,
             nodeCategory: 'Other',
+            phase: STUDIO.phase || '',
             estimatedHours: null,
             instructions: '',
             bestPractices: [],
@@ -17523,6 +17538,7 @@ function flowmapGoToStep2() {
     if (!selectedFlowmapProjectId) return alert('Please select a project first.');
     document.getElementById('flowmap-step-1').classList.add('hidden');
     document.getElementById('flowmap-step-2').classList.remove('hidden');
+    planScopeNote();
 }
 
 function flowmapGoToStep1() {
@@ -17589,7 +17605,8 @@ async function submitNewFlowMap(useAI = false) {
             }
             window._planJobId = String(_txHash10).toLowerCase();      // the job is filed under its payment
 
-            setStatus('Claude is writing your plan. This takes 2 to 3 minutes — keep this window open.');
+            const scope = planScope();
+            setStatus(`Claude is writing your plan. This takes ${scope === 'full' ? '5 to 7' : '3 to 4'} minutes. Keep this window open.`);
             if (btnAI) btnAI.textContent = 'Generating...';
 
             // Get company name for context
@@ -17608,11 +17625,15 @@ async function submitNewFlowMap(useAI = false) {
             const parsed = await runPaidAIJob({
                 kind:    'generate-flowmap',
                 voucher: _voucherFlow,
-                input:   Object.assign({ name: companyName, description, stack, companyId: selectedFlowmapProjectId }, planFormExtras(), await planGuideExtra(selectedFlowmapProjectId)),
-                timeoutMs: 480000,
-                onProgress: (s) => {
-                    if (s === 'running') setStatus('Claude is writing your plan: first the architecture and phases, then every part in detail. 2 to 3 minutes — keep this window open.');
-                    if (s === 'pending') setStatus('Queued — starting shortly...');
+                input:   Object.assign({ name: companyName, description, stack, scope, companyId: selectedFlowmapProjectId }, planFormExtras(), await planGuideExtra(selectedFlowmapProjectId)),
+                timeoutMs: 720000,
+                onProgress: (s, job) => {
+                    const at = job && job.progress && job.progress.stage;
+                    if (s === 'pending' && !at) return setStatus('Queued. Starting shortly...');
+                    if (s !== 'running' && s !== 'pending') return;
+                    setStatus((at === 'review' ? `Step 3 of 3: writing up ${scope === 'full' ? 'the first phase' : 'every part'} in detail.`
+                             : at === 'outline' ? 'Step 2 of 3: checking the plan against your description, and fixing the names of every page, route and table.'
+                             : `Step 1 of 3: laying out the phases and every part of ${scope === 'full' ? 'the whole product' : 'the first version'}.`) + ' Keep this window open.');
                 }
             });
             if (!parsed.nodes || !Array.isArray(parsed.nodes)) throw new Error('Invalid response. Please try again.');
@@ -17689,6 +17710,7 @@ function showRegenerateModal() {
     planDescCount('');
     document.getElementById('flowmap-stack').value = '';
     document.getElementById('flowmap-selected-label').textContent = 'Adding AI nodes to current project';
+    planScopeNote();
 }
 async function openMarketplacePosting(postingId) {
     try {
@@ -21652,7 +21674,7 @@ const STUDIO_STAGES = {
 };
 const STUDIO_ORDER = ['todo', 'building', 'bids', 'done'];
 const STUDIO_ICONS = { Frontend: ico('palette'), Backend: ico('gear'), Database: ico('database'), Auth: ico('shield-halved'), API: ico('plug'), Infrastructure: ico('layer-group'), Testing: ico('flask'), Design: ico('pen'), Marketing: ico('bullhorn'), Legal: ico('scale-balanced'), Other: ico('clipboard-list') };
-const STUDIO = { id: null, company: null, nodes: [], ticket: 0 };
+const STUDIO = { id: null, company: null, nodes: [], ticket: 0, phase: null };
 
 function studioStage(n) {
     if (n.status === 'completed') return 'done';
@@ -21694,9 +21716,11 @@ async function studioRefresh() {
         snap.forEach(d => nodes.push(Object.assign({ id: d.id }, d.data())));
         const at = n => (n.createdAt && n.createdAt.seconds) || 0;
         nodes.sort((a, b) => ((a.nodeOrder ?? 1e9) - (b.nodeOrder ?? 1e9)) || (at(a) - at(b)));
+        if (STUDIO.id !== id) STUDIO.phase = null;       // a different project: show all of it
         STUDIO.id = id;
         STUDIO.company = companyDoc.exists ? companyDoc.data() : null;
         STUDIO.nodes = nodes;
+        if (STUDIO.phase && !nodes.some(n => n.phase === STUDIO.phase)) STUDIO.phase = null;
     } catch (e) {
         console.error('Studio: could not load the plan:', e.message);
         if (ticket !== STUDIO.ticket) return;
@@ -21725,11 +21749,13 @@ function studioRenderBoard() {
     document.getElementById('flowmap-stats').innerHTML = STUDIO_ORDER.map(s =>
         `<span><span class="inline-block w-2 h-2 rounded-full align-middle mr-1.5" style="background:${ecoEsc(STUDIO_STAGES[s].css)}"></span>${ecoEsc(k[s])} ${ecoEsc(STUDIO_STAGES[s].label.toLowerCase())}</span>`).join('');
 
+    studioRenderPhases();
+    const shown = n => !STUDIO.phase || n.phase === STUDIO.phase, kk = STUDIO.phase ? studioCounts(STUDIO.nodes.filter(shown)) : k;
     const btn = (id, act, label, main) =>
         `<button onclick="studioAct('${ecoJs(id)}','${ecoJs(act)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold ${main ? 'bg-white text-black hover:bg-cyan-300' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}">${label}</button>`;
     board.innerHTML = STUDIO_ORDER.map(stage => {
         const st = STUDIO_STAGES[stage];
-        const cards = STUDIO.nodes.map((n, i) => ({ n, i })).filter(x => studioStage(x.n) === stage).map(({ n, i }) => {
+        const cards = STUDIO.nodes.map((n, i) => ({ n, i })).filter(x => studioStage(x.n) === stage && shown(x.n)).map(({ n, i }) => {
             const desc = String(n.description || '');
             return `<article class="studio-card bg-zinc-950 border border-zinc-800 hover:border-zinc-600 rounded-xl p-3 cursor-pointer" data-id="${ecoEsc(n.id)}" style="border-left:3px solid ${ecoEsc(st.css)}" onclick="studioAct('${ecoJs(n.id)}','open')">
                 <div class="flex items-start gap-2">
@@ -21738,6 +21764,7 @@ function studioRenderBoard() {
                 </div>
                 ${desc ? `<p class="text-xs text-zinc-500 mt-1.5 line-clamp-2">${ecoEsc(desc.length > 140 ? desc.slice(0, 139) + '…' : desc)}</p>` : ''}
                 ${n.phase || n.estimatedHours || n.priority === 'critical' ? `<p class="text-[11px] text-zinc-400 mt-1.5">${[n.priority === 'critical' ? '<span class="text-red-300">Critical</span>' : '', ecoEsc(n.phase || ''), n.estimatedHours ? ecoEsc(n.estimatedHours) + ' h' : ''].filter(Boolean).join(' · ')}</p>` : ''}
+                ${planOutlined(n) && stage !== 'done' ? `<p class="text-[11px] text-amber-300 mt-1.5">Outlined. Not written up yet.</p>` : ''}
                 ${stage === 'bids' ? `<p class="text-[11px] mt-1.5" style="color:${ecoEsc(st.css)}">${n.marketplacePostStatus === 'in-progress' ? 'A builder is working on it' : 'Open for bids on the Marketplace'}</p>` : ''}
                 <div class="flex flex-wrap gap-1.5 mt-2.5" onclick="event.stopPropagation()">${studioActions(n).map(([a, l], j) => btn(n.id, a, l, j === 0 && stage !== 'done')).join('')}</div>
             </article>`;
@@ -21745,7 +21772,7 @@ function studioRenderBoard() {
         return `<section class="studio-col bg-zinc-900/60 border border-zinc-800 rounded-2xl p-3 min-w-0" data-stage="${ecoEsc(stage)}">
             <header class="flex items-center justify-between px-1 mb-1">
                 <p class="text-sm font-semibold flex items-center gap-2"><span class="inline-block w-2.5 h-2.5 rounded-full" style="background:${ecoEsc(st.css)}"></span>${ecoEsc(st.label)}</p>
-                <span class="studio-count text-xs text-zinc-500">${ecoEsc(k[stage])}</span>
+                <span class="studio-count text-xs text-zinc-500">${ecoEsc(kk[stage])}</span>
             </header>
             <p class="text-[11px] text-zinc-600 px-1 mb-3">${ecoEsc(st.hint)}</p>
             <div class="space-y-2">${cards || `<p class="text-xs text-zinc-600 px-1 py-6 text-center">${STUDIO.error && stage === 'todo' ? 'Could not load this plan: ' + ecoEsc(STUDIO.error) : st.none}</p>`}</div>
@@ -21761,7 +21788,10 @@ async function studioAct(id, act) {
     const n = studioNode(id);
     if (!n) return;
     if (act === 'open') return showFlowNodeModal(n);
-    if (act === 'post') return postNodeToMarketplace(id, n.title || '');
+    if (act === 'post') {
+        if (planOutlined(n) && !await nqConfirm(`"${n.title}" is only outlined. It has no deliverables or "done when" checks yet, so a builder would be bidding on a one-line summary.\n\nChoose OK to post it anyway.\n\nChoose Cancel, then use "Write up this phase" above the board to have it written up first.`)) return;
+        return postNodeToMarketplace(id, n.title || '');
+    }
     if (act === 'view') return n.marketplacePostId ? openMarketplacePosting(n.marketplacePostId) : null;
     const change = {
         build:  { type: 'build', status: 'open', bidsOpen: true },
@@ -24589,6 +24619,7 @@ function planNodeFields(node) {
     return {
         phase: String(node.phase || '').slice(0, 60), priority: ['critical', 'high', 'normal'].includes(node.priority) ? node.priority : 'normal',
         deliverables: arr(node.deliverables, 6), acceptanceCriteria: arr(node.acceptanceCriteria, 7), steps: arr(node.steps, 9), skills: arr(node.skills, 6),
+        requirements: arr(node.requirements, 8), outlineOnly: node.outlineOnly === true,
         guideStage: Number(node.guideStage) >= 1 && Number(node.guideStage) <= 13 ? Math.round(Number(node.guideStage)) : null,
         budgetLowUSD: Number(node.budgetLowUSD) > 0 ? Number(node.budgetLowUSD) : null, budgetHighUSD: Number(node.budgetHighUSD) > 0 ? Number(node.budgetHighUSD) : null
     };
@@ -24658,6 +24689,7 @@ async function planRecover() {
             await loadStudioProjectList();
         }
     } catch (e) { console.warn('Could not check for finished plans:', e.message); }
+    try { await planRecoverWriteUps(me); } catch (e) { console.warn('Could not check for finished write-ups:', e.message); }
     planRecover.busy = false;
 }
 
@@ -24667,6 +24699,206 @@ async function planSaveOverview(companyId, plan, stack) {
     try {
         await db.collection('companies').doc(companyId).update({ studioPlan: Object.assign({}, plan, { stack: stack || '', generatedAt: Date.now(), generatedBy: currentUser.username || '' }) });
     } catch (e) { console.warn('The plan overview could not be saved:', e.message); }
+}
+
+// ── the plan: scope, phases and writing a phase up ──────────────────────
+// A plan covers either the first version (every part written up) or the full
+// product. A full roadmap puts every part on the board with its summary,
+// estimate and order, writes up the first phase, and leaves each later phase
+// to be written up when the founder reaches it.
+function planScope() { const el = document.getElementById('flowmap-scope'); return el && el.value === 'first' ? 'first' : 'full'; }
+function planScopeNote() {
+    const el = document.getElementById('flowmap-scope-note');
+    if (!el) return;
+    el.textContent = planScope() === 'full'
+        ? `Claude plans every feature in your description, in as many phases as it needs: often 30 to 80 parts for a large product. Every part goes on the board with a summary, an estimate and its place in the build order, and the plan is checked against your description so nothing is dropped. The first phase is written up in full, with deliverables, checkable "done when" criteria and build steps. Each later phase is written up when you reach it, for ${NQV8_FEE.WRITEUP} NQV8, so it reflects what you have built by then. Takes 5 to 7 minutes. Refunded automatically if it cannot be completed.`
+        : 'Claude plans the smallest launch that proves the product: 10 to 22 parts, every one written up in full with deliverables, checkable "done when" criteria, build steps and an estimate. Anything else in your description is listed as later scope. Takes 3 to 4 minutes. Refunded automatically if it cannot be completed.';
+}
+/// On the roadmap, but not written up yet.
+function planOutlined(n) { return !!n && n.outlineOnly === true && !((n.acceptanceCriteria || []).length >= 2 && (n.steps || []).length >= 3); }
+/// The phases of the open plan, in order, each with its parts.
+function planPhases() {
+    const p = STUDIO.company && STUDIO.company.studioPlan, nodes = STUDIO.nodes || [], meta = (p && Array.isArray(p.phases)) ? p.phases : [];
+    const names = meta.map(x => x && x.name).filter(Boolean);
+    nodes.forEach(n => { if (n.phase && !names.includes(n.phase)) names.push(n.phase); });
+    return names.map(name => {
+        const parts = nodes.filter(n => n.phase === name);
+        return {
+            name, goal: (meta.find(x => x && x.name === name) || {}).goal || '', parts,
+            hours: parts.reduce((t, n) => t + (Number(n.estimatedHours) || 0), 0),
+            done: parts.filter(n => studioStage(n) === 'done').length,
+            outlined: parts.filter(n => planOutlined(n) && studioStage(n) !== 'done'),
+            written: parts.some(n => (n.steps || []).length >= 3)
+        };
+    }).filter(x => x.parts.length);
+}
+function planCanWriteUp(phase) { const ph = planPhases().find(x => x.name === phase); return !!ph && ph.outlined.some(n => n.planJobId); }
+function studioPhase(name) { STUDIO.phase = name && STUDIO.phase !== name ? name : null; studioRenderBoard(); }
+
+function studioRenderPhases() {
+    const box = document.getElementById('studio-phases');
+    if (!box) return;
+    const phases = planPhases();
+    box.classList.toggle('hidden', phases.length < 2);
+    if (phases.length < 2) { box.innerHTML = ''; return; }
+    box.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+            <p class="text-sm font-semibold">Roadmap <span class="text-zinc-400 font-normal">${ecoEsc(phases.length)} phases</span></p>
+            ${STUDIO.phase ? `<button onclick="studioPhase('')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-zinc-800 text-zinc-300 hover:bg-zinc-700">Show all phases</button>` : `<p class="text-xs text-zinc-400">Choose a phase to see only its parts.</p>`}
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-start">${phases.map((ph, i) => {
+            const on = STUDIO.phase === ph.name, pct = ph.parts.length ? Math.round(ph.done / ph.parts.length * 100) : 0, can = ph.outlined.some(n => n.planJobId);
+            return `<div role="button" tabindex="0" aria-pressed="${on ? 'true' : 'false'}" data-phase="${ecoEsc(ph.name)}" onclick="studioPhase('${ecoJs(ph.name)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();studioPhase('${ecoJs(ph.name)}')}"
+                    class="studio-phase bg-zinc-900 border ${on ? 'border-cyan-400' : 'border-zinc-800 hover:border-zinc-600'} rounded-2xl p-3 cursor-pointer min-w-0">
+                <p class="text-sm font-semibold leading-snug break-words">${i + 1}. ${ecoEsc(ph.name)}</p>
+                <p class="text-[11px] text-zinc-400 mt-1.5">${ecoEsc(ph.parts.length)} part${ph.parts.length === 1 ? '' : 's'} · ${ecoEsc(ph.hours)} h · ${ecoEsc(ph.done)} done</p>
+                <div class="h-1.5 bg-zinc-700 rounded-full mt-2"><div class="h-1.5 bg-cyan-400 rounded-full" style="width:${ecoEsc(pct)}%"></div></div>
+                ${ph.outlined.length ? `<p class="text-[11px] text-amber-300 mt-2">${ph.outlined.length === ph.parts.length ? 'Outlined. Not written up yet.' : ecoEsc(ph.outlined.length) + ' of ' + ecoEsc(ph.parts.length) + ' parts still outlined'}</p>
+                    ${can ? `<button onclick="event.stopPropagation(); planWriteUp('${ecoJs(ph.name)}')" class="w-full mt-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white text-black hover:bg-cyan-300">Write up this phase (${ecoEsc(NQV8_FEE.WRITEUP)} NQV8)</button>` : ''}`
+                    : ph.written ? `<p class="text-[11px] text-emerald-400 mt-2">Written up</p>` : ''}
+            </div>`;
+        }).join('')}</div>`;
+}
+
+/// Pay one of the plan's fees. Returns the payment's transaction hash. A
+/// payment already made for the same thing, and never used, is used first.
+async function planPayFee(purpose, nqv8Amount, feeType, setStatus) {
+    const waiting = paidPending(purpose);
+    if (waiting) { setStatus('Using the payment you already made. You are not being charged again.'); return waiting; }
+    setStatus(`Paying ${nqv8Amount} NQV8 from ${connectedAddress.slice(0, 6)}...${connectedAddress.slice(-4)}. Confirm it in your wallet app.`);
+    const balance = parseFloat(ethers.utils.formatUnits(await nqv8Contract.balanceOf(connectedAddress), 18));
+    if (balance < nqv8Amount) throw new Error(`Insufficient NQV8. You need ${nqv8Amount} NQV8.`);
+    const amountRaw = feeRaw(nqv8Amount, purpose), abi = ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'];
+    const allowance = await new ethers.Contract(NQV8_TOKEN_ADDRESS, abi, new ethers.providers.JsonRpcProvider(ARBITRUM_RPC)).allowance(connectedAddress, REWARDS_CONTRACT_ADDRESS);
+    if (allowance.lt(amountRaw)) await confirmTx(await new ethers.Contract(NQV8_TOKEN_ADDRESS, abi, signer).approve(REWARDS_CONTRACT_ADDRESS, feeAllowance(amountRaw)));
+    const feeTx = await new ethers.Contract(REWARDS_CONTRACT_ADDRESS, REWARDS_ABI, signer).payNQV8Fee(connectedAddress, amountRaw);
+    await confirmTx(feeTx);
+    if (!feeTx.hash) throw new Error('Payment did not confirm');
+    paidPendingSet(purpose, feeTx.hash);
+    await recordProtocolFee(nqv8Amount, feeType, feeTx.hash, 'NQV8');
+    return feeTx.hash;
+}
+
+/// Ask for a phase to be written up: what it covers, what it costs, and
+/// room to say what has changed since the plan was made.
+function planWriteUp(phase) {
+    if (!currentUser) { showAuthModal(); return; }
+    const ph = planPhases().find(x => x.name === phase), first = ph && ph.outlined.find(n => n.planJobId);
+    if (!first) return alert('Every part of this phase is already written up.');
+    const all = ph.outlined.filter(n => n.planJobId === first.planJobId), parts = all.slice(0, 24);
+    window._writeUp = { phase, planJobId: first.planJobId, ids: parts.map(n => n.id) };
+    nqvSheet(`<h2 class="text-xl font-bold mb-2 break-words">Write up: ${ecoEsc(phase)}</h2>
+        <p class="text-sm text-zinc-300 mb-3">Claude writes the full specification for the ${ecoEsc(parts.length)} outlined part${parts.length === 1 ? '' : 's'} of this phase: deliverables, checkable "done when" criteria, build steps and a price estimate for each. It works from your original description and the names fixed in the plan's blueprint, and builds on the parts you have marked done.</p>
+        ${all.length > parts.length ? `<p class="text-sm text-amber-300 mb-3">This phase has ${ecoEsc(all.length)} outlined parts. The first ${ecoEsc(parts.length)} are written up now.</p>` : ''}
+        <label for="writeup-note" class="text-sm font-semibold block mb-2">Has anything changed since the plan was written? (optional)</label>
+        <textarea id="writeup-note" rows="4" maxlength="1500" placeholder="A different tool, a feature you dropped or added, something you learned from the people using it."
+                  class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 outline-none text-sm mb-3"></textarea>
+        <p class="text-xs text-zinc-400 mb-4">Takes 2 to 4 minutes. Refunded automatically if it cannot be completed.</p>
+        <p id="writeup-status" role="status" class="hidden mb-4 p-4 rounded-2xl bg-zinc-800 text-sm text-zinc-300 text-center"></p>
+        <div class="flex gap-3">
+            <button onclick="nqvSheetClose()" class="flex-1 py-3 border border-zinc-700 rounded-xl text-sm font-medium">Cancel</button>
+            <button onclick="planWriteUpGo()" id="writeup-go" class="flex-1 py-3 bg-white text-black font-semibold rounded-xl text-sm">Write it up (${ecoEsc(NQV8_FEE.WRITEUP)} NQV8)</button>
+        </div>`);
+}
+
+async function planWriteUpGo() {
+    const w = window._writeUp;
+    if (!w || planWriteUpGo.busy) return;
+    if (!connectedAddress) return alert('Please connect your wallet first.');
+    const statusEl = document.getElementById('writeup-status'), btn = document.getElementById('writeup-go'), noteEl = document.getElementById('writeup-note');
+    const setStatus = msg => { if (statusEl) { statusEl.classList.remove('hidden'); statusEl.textContent = msg; } };
+    const parts = w.ids.map(studioNode).filter(n => n && planOutlined(n));
+    if (!parts.length) return alert('Every part of this phase is already written up.');
+    planWriteUpGo.busy = true;
+    if (btn) { btn.disabled = true; btn.textContent = 'Working...'; }
+    if (noteEl) noteEl.disabled = true;
+    try {
+        // The plan's record can be read only by the member who paid for it,
+        // and the write-up is made from that record. Checked before any fee.
+        let made = null;
+        try { const d = await db.collection('aiJobs').doc(String(w.planJobId).toLowerCase()).get(); made = d.exists ? d.data() : null; } catch (e) { /* not theirs to read */ }
+        if (!made || made.status !== 'done') throw new Error('Only the member who had this plan generated can have its phases written up. No payment has been taken.');
+        if (!(await feeWalletReady())) return;
+
+        const txHash = await planPayFee('write-up-phase', NQV8_FEE.WRITEUP, 'phase-write-up', setStatus);
+        setStatus('Claude is writing up this phase. This takes 2 to 4 minutes. Keep this window open.');
+        let voucher;
+        try { voucher = await claimVoucher(txHash, 'write-up-phase'); }
+        catch (e) {
+            if (/already been used/i.test(e.message)) { paidPendingClear('write-up-phase'); throw new Error('That payment was already used for an earlier write-up. If it finished, its parts are filled in when you reopen Studio. Otherwise click the button again to start a new one.'); }
+            if (/different wallet|was made from/i.test(e.message)) throw new Error(e.message + '. Your payment is saved on this device. Switch your wallet app to the wallet that paid, click the button again, and sign the message it shows. You will not be charged twice.');
+            if (/fee for something else/i.test(e.message)) paidPendingClear('write-up-phase');
+            throw e;
+        }
+        paidPendingClear('write-up-phase');       // the payment is now a job; a failed job is retried or refunded on the server
+        const result = await runPaidAIJob({
+            kind: 'write-up-phase', voucher, timeoutMs: 600000,
+            input: {
+                planJobId: String(w.planJobId).toLowerCase(), companyId: STUDIO.id, phase: w.phase, note: noteEl ? noteEl.value.trim().slice(0, 1500) : '',
+                parts: parts.map(n => ({ id: n.id, title: n.title || '', summary: String(n.description || '').slice(0, 700), category: n.nodeCategory || n.category || 'Other', estimatedHours: n.estimatedHours || null, dependencies: (n.dependencies || []).slice(0, 6), requirements: (n.requirements || []).slice(0, 8) })),
+                board: (STUDIO.nodes || []).slice(0, 140).map(n => ({ title: n.title || '', phase: n.phase || '', summary: String(n.description || '').slice(0, 200), done: studioStage(n) === 'done' }))
+            },
+            onProgress: (s, job) => {
+                const at = job && job.progress && job.progress.stage;
+                if (s === 'running' || s === 'pending') setStatus((at === 'review' ? 'Step 2 of 2: writing up each part.' : 'Step 1 of 2: reading your description again for what this phase must do.') + ' Keep this window open.');
+            }
+        });
+        const filled = await planApplyWriteUp(String(txHash).toLowerCase(), result);
+        if (!filled) throw new Error('The write-up finished but none of its parts are on the board any more.');
+        nqvSheetClose();
+        STUDIO.phase = w.phase;
+        await studioRefresh();
+    } catch (e) {
+        setStatus(e.message);
+    } finally {
+        planWriteUpGo.busy = false;
+        if (btn) { btn.disabled = false; btn.textContent = `Write it up (${NQV8_FEE.WRITEUP} NQV8)`; }
+        if (noteEl) noteEl.disabled = false;
+    }
+}
+
+/// Put a finished write-up onto its parts. Only parts that still exist and
+/// are still outlined are touched, so nothing the founder wrote is replaced.
+/// Returns how many parts were filled in.
+async function planApplyWriteUp(jobId, result) {
+    const nodes = result && Array.isArray(result.nodes) ? result.nodes.slice(0, 30) : [];
+    const arr = (v, n, len) => Array.isArray(v) ? v.slice(0, n).map(x => String(x).slice(0, len || 400)) : [];
+    const batches = [];
+    let filled = 0;
+    for (const node of nodes) {
+        if (!node || !node.id) continue;
+        let cur = null;
+        try { const d = await db.collection('subprojects').doc(String(node.id)).get(); cur = d.exists ? d.data() : null; } catch (e) { cur = null; }
+        if (!cur || cur.planNode !== true || !planOutlined(cur)) continue;
+        if (filled % 10 === 0) batches.push(db.batch());
+        batches[batches.length - 1].update(db.collection('subprojects').doc(String(node.id)), {
+            description: String(node.description || cur.description || '').slice(0, 700),
+            deliverables: arr(node.deliverables, 6), acceptanceCriteria: arr(node.acceptanceCriteria, 7), steps: arr(node.steps, 9),
+            instructions: String(node.instructions || '').slice(0, 4000),
+            bestPractices: arr(node.bestPractices, 5), pitfalls: arr(node.pitfalls, 4), tools: arr(node.tools, 8, 60), skills: arr(node.skills, 6, 40),
+            requirements: arr(node.requirements, 8),
+            budgetLowUSD: Number(node.budgetLowUSD) > 0 ? Number(node.budgetLowUSD) : null, budgetHighUSD: Number(node.budgetHighUSD) > 0 ? Number(node.budgetHighUSD) : null,
+            outlineOnly: false, writeUpJobId: jobId
+        });
+        filled++;
+    }
+    for (const batch of batches) await batch.commit();
+    return filled;
+}
+
+/// A write-up that finished after the page was closed is still on its job
+/// record: fill its parts in the next time Studio is opened.
+async function planRecoverWriteUps(me) {
+    let seen = []; try { seen = JSON.parse(localStorage.getItem('nqvWriteUpsSeen') || '[]'); } catch (e) {}
+    const snap = await db.collection('aiJobs').where('uid', '==', me).where('kind', '==', 'write-up-phase').where('status', '==', 'done').get();
+    let filled = 0;
+    for (const doc of snap.docs) {
+        const job = doc.data();
+        if (seen.includes(doc.id) || Date.now() / 1000 - nqvSecs(job.finishedAt) > 30 * 86400) continue;
+        const have = await db.collection('subprojects').where('writeUpJobId', '==', doc.id).limit(1).get();
+        if (have.empty) filled += await planApplyWriteUp(doc.id, job.result);
+        try { localStorage.setItem('nqvWriteUpsSeen', JSON.stringify(seen.concat([doc.id]).slice(-40))); } catch (e) {}
+    }
+    if (filled) await studioRefresh();
 }
 
 // ── the plan: one part ──────────────────────────────────────────────────
@@ -24698,6 +24930,10 @@ function showFlowNodeModal(node) {
 
             ${(node.dependencies || []).length ? `<div><p class="text-xs text-zinc-400 mb-2">Needs these finished first</p><div class="flex flex-wrap gap-2">${node.dependencies.map(d => `<span class="px-3 py-1 bg-zinc-800 rounded-full text-xs text-zinc-300">${ecoEsc(d)}</span>`).join('')}</div></div>` : ''}
 
+            ${planOutlined(node) ? `<div class="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4"><p class="text-amber-300 text-xs font-semibold uppercase tracking-wider mb-2">Outlined</p>
+                <p class="text-sm text-zinc-300">This part is on the roadmap with its summary, estimate and order. Its deliverables, checks and build steps are written when you reach its phase, so they can take account of what you have built by then.</p>
+                ${node.phase && planCanWriteUp(node.phase) ? `<button onclick="hideFlowNodeModal(); planWriteUp(window._nodeOpen.phase)" class="mt-3 px-4 py-2 rounded-xl bg-white text-black text-sm font-semibold hover:bg-cyan-300">Write up this phase (${ecoEsc(NQV8_FEE.WRITEUP)} NQV8)</button>` : ''}</div>` : ''}
+            ${box('amber', 'From your description', proList(node.requirements, '▪', 'text-amber-300'))}
             ${box('emerald', 'Deliverables', proList(node.deliverables, '▪', 'text-emerald-400'))}
             ${box('cyan', 'Done when', proList(node.acceptanceCriteria, '☐', 'text-cyan-400'))}
             ${steps ? box('zinc', 'How to build it', `<ol class="space-y-2">${steps.map((s, i) => `<li class="flex items-start gap-3 text-sm text-zinc-300"><span class="shrink-0 w-5 h-5 rounded-full bg-zinc-700 text-[11px] font-bold flex items-center justify-center">${i + 1}</span><span class="min-w-0 break-words">${ecoEsc(s)}</span></li>`).join('')}</ol>`)
@@ -24749,12 +24985,15 @@ function showPlanOverview() {
         <p class="text-sm text-zinc-300 mb-2">This project has no written plan yet.</p>
         <p class="text-sm text-zinc-400">Generate one with <strong>AI</strong> under New plan and Claude writes the architecture, phases, fully specified parts, risks and the questions you still need to answer. Plans generated before this update have their parts on the board but no overview.</p>`);
     const t = planTotals(), k = studioCounts(nodes);
+    const full = p.scope === 'full', outlined = nodes.filter(n => planOutlined(n)).length, phaseNow = planPhases();
+    const bp = p.blueprint || {}, cov = p.coverage || {}, built = v => v ? ecoEsc(v) : '<span class="text-amber-300">No part yet</span>';
+    const bpTable = (title, rows, a, b) => (rows || []).length ? `<p class="text-xs text-zinc-400 mt-4 mb-2">${title}</p><div class="overflow-x-auto"><table class="w-full text-sm"><tbody>${rows.map(x => `<tr class="border-t border-zinc-800 align-top"><td class="py-2 pr-3 font-medium break-words">${ecoEsc(x[a])}</td><td class="py-2 pr-3 text-zinc-300 break-words">${ecoEsc(x[b])}</td><td class="py-2 text-zinc-400 break-words">${built(x.part)}</td></tr>`).join('')}</tbody></table></div>` : '';
     const h = s => `<h3 class="text-xs uppercase tracking-wider text-zinc-400 mt-7 mb-2">${s}</h3>`;
     const tile = (label, value, hint) => `<div class="bg-zinc-800/70 rounded-2xl p-3.5 min-w-0"><p class="text-xs text-zinc-400 mb-1">${label}</p><p class="text-xl font-bold break-words">${value}</p>${hint ? `<p class="text-[11px] text-zinc-400 mt-1">${hint}</p>` : ''}</div>`;
     const level = v => `<span class="${v === 'high' ? 'text-red-300' : v === 'medium' ? 'text-amber-300' : 'text-zinc-300'}">${ecoEsc(v)}</span>`;
     const a = p.architecture || {}, maxPhase = Math.max(1, ...(p.phases || []).map(x => x.hours || 0));
     nqvSheet(`<div class="flex flex-wrap items-start justify-between gap-3 mb-1">
-            <div class="min-w-0"><p class="text-xs uppercase tracking-wider text-cyan-300">Development plan</p><h2 class="text-2xl font-bold break-words">${ecoEsc(c.name || 'Project')}</h2></div>
+            <div class="min-w-0"><p class="text-xs uppercase tracking-wider text-cyan-300">${full ? 'Full product roadmap' : 'Development plan'}</p><h2 class="text-2xl font-bold break-words">${ecoEsc(c.name || 'Project')}</h2></div>
             <div class="flex gap-2 nqv-noprint">
                 <button onclick="proPrint('nqv-sheet-modal')" class="px-3 py-1.5 rounded-lg text-xs bg-zinc-800 text-zinc-200 hover:bg-zinc-700"><i class="fa-solid fa-print" aria-hidden="true"></i> Print / PDF</button>
                 <button onclick="planDownload()" class="px-3 py-1.5 rounded-lg text-xs bg-zinc-800 text-zinc-200 hover:bg-zinc-700"><i class="fa-solid fa-download" aria-hidden="true"></i> Full plan (.md)</button>
@@ -24762,10 +25001,11 @@ function showPlanOverview() {
         </div>
         <p class="text-[11px] text-zinc-400 mb-4">Written by Claude${ecoEsc(p.generatedAt ? ' on ' + new Date(p.generatedAt).toLocaleDateString() : '')}${p.stack ? ' · ' + ecoEsc(p.stack) : ''}. Estimates are a starting point, not a quote.</p>
         <p class="text-sm text-zinc-200 leading-relaxed break-words">${ecoEsc(p.summary)}</p>
+        ${cov.checked ? `<p class="text-xs text-zinc-400 mt-2 break-words">Checked against your description. ${(cov.added || []).length ? `${ecoEsc(cov.added.length)} part${cov.added.length === 1 ? ' was' : 's were'} added for things the first outline left out: ${ecoEsc(cov.added.map(x => x.title).join(', '))}.` : 'The check found nothing missing.'}</p>` : ''}
         <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5 mt-4">
-            ${tile('Parts', nodes.length, `${k.done} done · ${k.pct}%`)}
+            ${tile('Parts', nodes.length, outlined ? `${nodes.length - outlined} written up · ${outlined} outlined` : `${k.done} done · ${k.pct}%`)}
             ${tile('Estimated work', t.hours ? t.hours.toLocaleString() + ' h' : '—', t.weeks ? `about ${t.weeks} weeks for one developer` : '')}
-            ${tile('To hire it all out', t.high ? `${proMoney(t.low)} – ${proMoney(t.high)}` : '—', "Claude's estimate")}
+            ${tile(outlined ? 'To hire out what is written up' : 'To hire it all out', t.high ? `${proMoney(t.low)} – ${proMoney(t.high)}` : '—', "Claude's estimate")}
             ${tile('Phases', (p.phases || []).length, `${(p.risks || []).length} risk${(p.risks || []).length === 1 ? '' : 's'} · ${(p.openQuestions || []).length} open question${(p.openQuestions || []).length === 1 ? '' : 's'}`)}
         </div>
         ${p.targetUsers || p.successMeasure ? `<div class="grid md:grid-cols-2 gap-4 mt-4">
@@ -24777,7 +25017,8 @@ function showPlanOverview() {
         ${(p.phases || []).length ? h('Phases') + `<div class="space-y-3">${p.phases.map((ph, i) => `<div class="bg-zinc-800/50 rounded-2xl p-4">
             <div class="flex items-baseline justify-between gap-3"><p class="font-semibold text-sm">${i + 1}. ${ecoEsc(ph.name)}</p><p class="text-xs text-zinc-400 shrink-0">${ecoEsc(ph.parts || 0)} part${ph.parts === 1 ? '' : 's'} · ${ecoEsc(ph.hours || 0)} h</p></div>
             <div class="h-1.5 bg-zinc-700 rounded-full mt-2 mb-2"><div class="h-1.5 bg-cyan-400 rounded-full" style="width:${ecoEsc(Math.round((ph.hours || 0) / maxPhase * 100))}%"></div></div>
-            <p class="text-sm text-zinc-300 break-words">${ecoEsc(ph.goal)}</p>${ph.exitCriteria ? `<p class="text-xs text-zinc-400 mt-1 break-words">Done when: ${ecoEsc(ph.exitCriteria)}</p>` : ''}</div>`).join('')}</div>` : ''}
+            <p class="text-sm text-zinc-300 break-words">${ecoEsc(ph.goal)}</p>${ph.exitCriteria ? `<p class="text-xs text-zinc-400 mt-1 break-words">Done when: ${ecoEsc(ph.exitCriteria)}</p>` : ''}
+            ${(now => now && now.outlined.length ? `<p class="text-xs text-amber-300 mt-2">${now.outlined.length === now.parts.length ? 'Outlined. Not written up yet.' : ecoEsc(now.outlined.length) + ' parts still outlined.'}${now.outlined.some(n => n.planJobId) ? ` <button onclick="nqvSheetClose(); planWriteUp('${ecoJs(ph.name)}')" class="nqv-noprint text-cyan-400 hover:underline">Write up this phase</button>` : ''}</p>` : now && now.written ? '<p class="text-xs text-emerald-400 mt-2">Written up</p>' : '')(phaseNow.find(x => x.name === ph.name))}</div>`).join('')}</div>` : ''}
 
         ${a.overview ? h('Architecture') + `<p class="text-sm text-zinc-300 leading-relaxed break-words mb-3">${ecoEsc(a.overview)}</p>` : ''}
         ${(a.components || []).length ? `<div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-xs text-zinc-400"><th class="py-1.5 pr-3 font-medium">Component</th><th class="py-1.5 pr-3 font-medium">What it does</th><th class="py-1.5 font-medium">Built with</th></tr></thead>
@@ -24787,14 +25028,18 @@ function showPlanOverview() {
             ${(a.integrations || []).length ? `<div class="min-w-0"><p class="text-xs text-zinc-400 mb-2">Outside services</p>${proList(a.integrations, '▪')}</div>` : ''}
         </div>
 
+        ${(bp.pages || []).length || (bp.routes || []).length || (bp.tables || []).length ? h('Blueprint') + `<p class="text-sm text-zinc-300 break-words">Every page, route and table has one name and one part that builds it. Every part is written against these names, so the pieces fit together.</p>
+            ${bpTable('Pages and screens', bp.pages, 'path', 'purpose')}${bpTable('Routes', bp.routes, 'route', 'purpose')}${bpTable('Tables', bp.tables, 'name', 'fields')}
+            ${(bp.conventions || []).length ? `<p class="text-xs text-zinc-400 mt-4 mb-2">Rules every part follows</p>${proList(bp.conventions, '▪')}` : ''}` : ''}
+
         ${(p.mvpScope || []).length || (p.laterScope || []).length ? h('Scope') + `<div class="grid grid-cols-1 md:grid-cols-2 gap-5">
-            <div class="min-w-0"><p class="text-xs text-emerald-300 mb-2">In the first launch</p>${proList(p.mvpScope, '✓', 'text-emerald-400')}</div>
-            <div class="min-w-0"><p class="text-xs text-zinc-400 mb-2">Deliberately later</p>${proList(p.laterScope, '…', 'text-zinc-400')}</div></div>` : ''}
+            <div class="min-w-0"><p class="text-xs text-emerald-300 mb-2">${full ? 'In the first phase' : 'In the first launch'}</p>${proList(p.mvpScope, '✓', 'text-emerald-400')}</div>
+            ${(p.laterScope || []).length ? `<div class="min-w-0"><p class="text-xs text-zinc-400 mb-2">${full ? 'Left out of the plan, and why' : 'Deliberately later'}</p>${proList(p.laterScope, '…', 'text-zinc-400')}</div>` : ''}</div>` : ''}
 
         ${h('Every part, in build order')}
         <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-xs text-zinc-400"><th class="py-1.5 pr-2 font-medium">#</th><th class="py-1.5 pr-3 font-medium">Part</th><th class="py-1.5 pr-3 font-medium">Phase</th><th class="py-1.5 pr-3 font-medium">Hours</th><th class="py-1.5 font-medium">Stage</th></tr></thead>
             <tbody>${nodes.map((n, i) => `<tr class="border-t border-zinc-800 align-top"><td class="py-2 pr-2 text-zinc-400">${i + 1}</td>
-                <td class="py-2 pr-3"><button onclick="nqvSheetClose(); studioAct('${ecoJs(n.id)}','open')" class="text-left text-cyan-400 hover:underline">${ecoEsc(n.title)}</button>${(n.dependencies || []).length ? `<span class="block text-[11px] text-zinc-400">after ${ecoEsc(n.dependencies.join(', '))}</span>` : ''}</td>
+                <td class="py-2 pr-3"><button onclick="nqvSheetClose(); studioAct('${ecoJs(n.id)}','open')" class="text-left text-cyan-400 hover:underline">${ecoEsc(n.title)}</button>${planOutlined(n) ? ' <span class="text-[11px] text-amber-300">outlined</span>' : ''}${(n.dependencies || []).length ? `<span class="block text-[11px] text-zinc-400">after ${ecoEsc(n.dependencies.join(', '))}</span>` : ''}</td>
                 <td class="py-2 pr-3 text-zinc-300">${ecoEsc(n.phase || '')}</td><td class="py-2 pr-3 text-zinc-300">${ecoEsc(n.estimatedHours || '—')}</td><td class="py-2" style="color:${STUDIO_STAGES[studioStage(n)].css}">${STUDIO_STAGES[studioStage(n)].label}</td></tr>`).join('')}</tbody></table></div>
 
         ${(p.risks || []).length ? h('Risks') + `<div class="space-y-2">${p.risks.map(r => `<div class="bg-zinc-800/50 rounded-xl p-3"><p class="text-sm font-medium break-words">${ecoEsc(r.risk)}</p>
@@ -24810,18 +25055,21 @@ function showPlanOverview() {
 function planMarkdown() {
     const c = STUDIO.company || {}, p = c.studioPlan || {}, nodes = STUDIO.nodes || [], t = planTotals(), a = p.architecture || {};
     const ul = xs => (xs || []).map(x => '- ' + x).join('\n'), sec = (title, body) => body ? `\n## ${title}\n\n${body}\n` : '';
-    let md = `# ${c.name || 'Project'} — development plan\n\n${p.summary || ''}\n\n- Parts: ${nodes.length}\n- Estimated work: ${t.hours} hours (about ${t.weeks} weeks for one developer)\n${t.high ? `- Estimate to hire it all out: ${proMoney(t.low)} – ${proMoney(t.high)}\n` : ''}${p.stack ? `- Stack: ${p.stack}\n` : ''}`;
+    const bpm = p.blueprint || {}, outlinedCount = nodes.filter(n => planOutlined(n)).length, row = (x, a, b) => `| ${x[a] || ''} | ${x[b] || ''} | ${x.part || 'No part yet'} |`.replace(/\n/g, ' ');
+    let md = `# ${c.name || 'Project'} — ${p.scope === 'full' ? 'full product roadmap' : 'development plan'}\n\n${p.summary || ''}\n\n- Parts: ${nodes.length}${outlinedCount ? ` (${nodes.length - outlinedCount} written up, ${outlinedCount} outlined)` : ''}\n- Estimated work: ${t.hours} hours (about ${t.weeks} weeks for one developer)\n${t.high ? `- Estimate to hire it all out: ${proMoney(t.low)} – ${proMoney(t.high)}\n` : ''}${p.stack ? `- Stack: ${p.stack}\n` : ''}`;
     md += sec('First users', p.targetUsers) + sec('The launch worked if', p.successMeasure) + sec('Decisions only you can make', ul(p.openQuestions));
     md += sec('Phases', (p.phases || []).map((x, i) => `${i + 1}. **${x.name}** (${x.parts || 0} parts, ${x.hours || 0} h) — ${x.goal}${x.exitCriteria ? ' Done when: ' + x.exitCriteria : ''}`).join('\n'));
     md += sec('Architecture', [a.overview, (a.components || []).length ? '| Component | What it does | Built with |\n|---|---|---|\n' + a.components.map(x => `| ${x.name} | ${x.responsibility} | ${x.tech} |`).join('\n') : '', (a.dataModel || []).length ? '**Data it keeps**\n\n' + ul(a.dataModel) : '', (a.integrations || []).length ? '**Outside services**\n\n' + ul(a.integrations) : ''].filter(Boolean).join('\n\n'));
-    md += sec('In the first launch', ul(p.mvpScope)) + sec('Deliberately later', ul(p.laterScope));
+    md += sec('Blueprint', [(bpm.pages || []).length ? '| Page or screen | What the user does there | Built by |\n|---|---|---|\n' + bpm.pages.map(x => row(x, 'path', 'purpose')).join('\n') : '', (bpm.routes || []).length ? '| Route | What it does | Built by |\n|---|---|---|\n' + bpm.routes.map(x => row(x, 'route', 'purpose')).join('\n') : '', (bpm.tables || []).length ? '| Table | Key fields | Built by |\n|---|---|---|\n' + bpm.tables.map(x => row(x, 'name', 'fields')).join('\n') : '', (bpm.conventions || []).length ? '**Rules every part follows**\n\n' + ul(bpm.conventions) : ''].filter(Boolean).join('\n\n'));
+    md += sec(p.scope === 'full' ? 'In the first phase' : 'In the first launch', ul(p.mvpScope)) + sec(p.scope === 'full' ? 'Left out of the plan, and why' : 'Deliberately later', ul(p.laterScope));
     md += sec('Risks', (p.risks || []).map(r => `- **${r.risk}** (likelihood ${r.likelihood}, impact ${r.impact}) — ${r.mitigation}`).join('\n'));
     md += sec('Who you need', ul((p.teamRoles || []).map(r => `${r.role} — ${r.why}`))) + sec('Before you go live', ul(p.launchChecklist)) + sec('Assumptions', ul(p.assumptions));
     md += '\n## Parts\n';
     nodes.forEach((n, i) => {
         md += `\n### ${i + 1}. ${n.title}\n\n${[n.phase, n.nodeCategory || n.category, n.estimatedHours ? n.estimatedHours + ' h' : '', n.priority && n.priority !== 'normal' ? n.priority + ' priority' : '', n.budgetHighUSD ? `${proMoney(n.budgetLowUSD)} – ${proMoney(n.budgetHighUSD)} to hire out` : ''].filter(Boolean).join(' · ')}\n\n${n.description || ''}\n`;
+        if (planOutlined(n)) md += `\nOutlined. This part is written up when its phase is reached.\n`;
         if ((n.dependencies || []).length) md += `\nNeeds first: ${n.dependencies.join(', ')}\n`;
-        [['Deliverables', n.deliverables], ['Done when', n.acceptanceCriteria], ['Best practices', n.bestPractices], ['Pitfalls', n.pitfalls]].forEach(([title, xs]) => { if ((xs || []).length) md += `\n**${title}**\n\n${ul(xs)}\n`; });
+        [['From your description', n.requirements], ['Deliverables', n.deliverables], ['Done when', n.acceptanceCriteria], ['Best practices', n.bestPractices], ['Pitfalls', n.pitfalls]].forEach(([title, xs]) => { if ((xs || []).length) md += `\n**${title}**\n\n${ul(xs)}\n`; });
         if ((n.steps || []).length) md += `\n**How to build it**\n\n${n.steps.map((s, j) => `${j + 1}. ${s}`).join('\n')}\n`; else if (n.instructions) md += `\n**How to build it**\n\n${n.instructions}\n`;
         if ((n.tools || []).length) md += `\nTools: ${n.tools.join(', ')}\n`;
     });
@@ -26162,6 +26410,9 @@ async function showsAdminRemove(postId) {
                 <div id="flowmap-stats" class="flex gap-4 mt-3 text-xs text-zinc-400 flex-wrap"></div>
             </div>
 
+            <!-- The phases of the plan. Choosing one shows only its parts. -->
+            <div id="studio-phases" class="hidden mb-6"></div>
+
             <!-- The board: one column per stage -->
             <div id="studio-board" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-start"></div>
         </div>
@@ -26271,7 +26522,12 @@ async function showsAdminRemove(postId) {
             </div>
             <p id="flowmap-desc-note" role="status" class="hidden mb-4 px-4 py-3 rounded-2xl bg-zinc-800 text-sm text-zinc-200"></p>
 
-            <p class="text-xs text-zinc-400 mb-4">With AI, Claude writes a full plan in 2 to 3 minutes: the architecture, phases, 10 to 22 parts each with deliverables, checkable “done when” criteria, build steps and an estimate, plus the risks and the decisions you still need to make. Refunded automatically if it cannot be completed.</p>
+            <label for="flowmap-scope" class="text-sm font-semibold block mb-2">What the plan covers</label>
+            <select id="flowmap-scope" onchange="planScopeNote()" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-5 py-3 outline-none text-sm mb-2">
+                <option value="full">The full product: everything in your description, in as many phases as it needs</option>
+                <option value="first">The first version only: the smallest launch that proves the product</option>
+            </select>
+            <p id="flowmap-scope-note" class="text-xs text-zinc-400 mb-4"></p>
             <div id="flowmap-modal-status" class="hidden mb-4 p-4 rounded-2xl bg-zinc-800 text-sm text-zinc-300 text-center"></div>
 
             <div class="flex gap-3">
