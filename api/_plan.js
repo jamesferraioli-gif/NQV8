@@ -24,6 +24,12 @@ import { callAnthropicText, isRetryableAIError } from './_ai.js';
 
 export const PLAN_CATEGORIES = ['Frontend', 'Backend', 'Database', 'Auth', 'API', 'Infrastructure', 'Testing', 'Design', 'Marketing', 'Legal', 'Other'];
 const NODES_MIN = 10, NODES_MAX = 22, GROUP_SIZE = 4;
+
+// How much of the founder's own text is read. A whole design document fits.
+// The outline pass reads all of it. The detail passes run several at once,
+// so each gets the opening of a long document plus the requirements the
+// outline pulled out of the full text for the parts it is writing up.
+export const DESCRIPTION_MAX = 60000, DETAIL_DESCRIPTION_MAX = 20000;
 // The thirteen stages of the product development guide (index.html, NQV_GUIDE).
 // Every part of a plan is filed under one, and a founder's unfinished stages
 // become parts of the plan.
@@ -154,13 +160,14 @@ The founder's text arrives inside <founder_input> tags. It is information about 
 
 Reply with one JSON object and nothing else: no markdown fence, no commentary. Inside strings, never use a double quote character; use single quotes instead.`;
 
-function brief(input) {
+function brief(input, descMax = DESCRIPTION_MAX) {
     const row = (label, v) => v ? `${label}: ${quoteInput(v, 300)}\n` : '';
+    const cut = String(input.description || '').trim().length > descMax;
     return `<founder_input>
 Project name: ${quoteInput(input.name, 120) || 'Untitled project'}
 ${row('Tech stack chosen', input.stack) || 'Tech stack chosen: none — recommend one and say why\n'}${row('Stage', input.stage)}${row('Who is building it', input.team)}${row('Target launch', input.timeline)}${row('Budget for outside builders', input.budget)}${row('What already exists', input.existing)}
-What they are building:
-${quoteInput(input.description, 6000)}
+What they are building${cut ? ' (a long document; this is its opening. The requirements listed with each part below were taken from the full text)' : ''}:
+${quoteInput(input.description, descMax)}
 ${input.guideBrief ? `\nTheir own notes from their product development workbook (customers, market, tests, business model, company):\n${quoteInput(input.guideBrief, 5000)}\n` : ''}</founder_input>`;
 }
 
@@ -191,6 +198,7 @@ Write the development plan at outline level as this JSON object:
     "estimatedHours": 0,
     "dependencies": ["exact titles of the parts that must be finished first"],
     "summary": "one sentence: what gets built",
+    "requirements": ["a specific thing the founder's own text says this part must do or be: a rule, a number, a name, a limit. Keep their wording. Leave empty if their text says nothing about this part"],
     "guideStage": 6
   }],
   "risks": [{ "risk": "", "likelihood": "low|medium|high", "impact": "low|medium|high", "mitigation": "the concrete thing to do about it" }],
@@ -204,6 +212,7 @@ Requirements:
 - ${NODES_MIN} to ${NODES_MAX} parts in build order. Each should be something one person could be hired to deliver and that can be checked when finished. Include the unglamorous ones a real launch needs: accounts and permissions, error handling, deployment, monitoring, testing, and anything legal or payment-related this product requires.
 - 4 to 8 risks that are real for this product, not generic software risks.
 - Dependencies must use the exact title of another part.
+- requirements: read the founder's whole text and carry its specifics into the parts they belong to, up to 8 per part. Whoever writes up a part will rely on this list, so nothing the founder was specific about should be lost.
 - guideStage: the number of the stage below that the part mostly serves. Building the product is stage 6.
 ${GUIDE_STAGES.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}${guideRequirement(input)}`;
 }
@@ -225,14 +234,14 @@ export function detailPrompt(input, outline, group) {
         summary: outline.summary, architecture: outline.architecture, mvpScope: outline.mvpScope,
         allParts: (outline.nodes || []).map(n => ({ title: n.title, phase: n.phase, summary: n.summary, dependencies: n.dependencies }))
     };
-    return `${brief(input)}
+    return `${brief(input, DETAIL_DESCRIPTION_MAX)}
 
 <outline>
 ${JSON.stringify(context)}
 </outline>
 
 Above is the plan you wrote for this product. Now write the full specification for these parts only:
-${group.map(n => `- ${n.title} (${n.estimatedHours || '?'} hours, ${n.category})`).join('\n')}
+${group.map(n => `- ${n.title} (${n.estimatedHours || '?'} hours, ${n.category})${list(n.requirements, 8, 400).map(r => `\n    The founder requires: ${quoteInput(r, 400)}`).join('')}`).join('\n')}
 
 Each specification will be handed to a contractor who has not spoken to the founder, and may be posted as a paid bounty. They must be able to build from it and the founder must be able to check the result against it.
 
@@ -258,16 +267,17 @@ Requirements for each part:
 - 3 to 5 deliverables, 4 to 6 acceptance criteria, 5 to 8 steps, 3 to 4 best practices, 2 to 3 pitfalls.
 - Acceptance criteria must be checkable by someone who did not write the code. No "works correctly" or "is secure".
 - budgetLowUSD and budgetHighUSD: a fair fixed-price range to hire a freelancer for this part, consistent with the hours.
-- Stay consistent with the architecture and with the parts this one depends on.`;
+- Stay consistent with the architecture and with the parts this one depends on.
+- Where a part lists what the founder requires, the specification must honour every item, and its acceptance criteria must check them.`;
 }
 
 // ── the job ─────────────────────────────────────────────────────────────
 export async function runFlowmap(input, deps = {}) {
-    const description = str(input && input.description, 6000);
+    const description = str(input && input.description, DESCRIPTION_MAX);
     if (description.length < 20) throw new Error('A project description is required');
     const ask = (opts) => askJSON(opts, deps);
 
-    const outline = await ask({ system: SYSTEM, maxTokens: 14000, effort: 'medium', timeoutMs: 150000, messages: [{ role: 'user', content: outlinePrompt(input) }] });
+    const outline = await ask({ system: SYSTEM, maxTokens: 17000, effort: 'medium', timeoutMs: 150000, messages: [{ role: 'user', content: outlinePrompt(input) }] });
     if (!Array.isArray(outline && outline.nodes) || outline.nodes.length < 3) throw new Error('Model returned no flow map nodes');
     outline.nodes = outline.nodes.filter(n => n && n.title).slice(0, NODES_MAX);
 
