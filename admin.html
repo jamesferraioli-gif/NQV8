@@ -105,6 +105,33 @@
 </div>
 
 <script>
+// Text from members is escaped for where it lands on the page (same helpers as the main site).
+function ecoEsc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// Three places text can land in a page, three ways to make it safe there.
+//   ecoEsc  text between tags, or inside an ordinary attribute
+//   ecoJs   text inside a quoted string in an onclick (or other on...) handler.
+//           The browser turns &#39; back into a quote before running the
+//           handler, so HTML-escaping alone does not hold there.
+//   ecoUrl  the address of a link or picture: only web, mail, phone, in-page
+//           and picture addresses pass; anything else (javascript: above all)
+//           becomes '#'.
+function ecoJs(s) {
+    return ecoEsc(String(s == null ? '' : s)
+        .replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '\\"').replace(/`/g, '\\`').replace(/\$/g, '\\$')
+        .replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/</g, '\\x3c').replace(/>/g, '\\x3e').replace(/[\u2028\u2029]/g, ' '));
+}
+function ecoUrl(u) {
+    const s = String(u == null ? '' : u).trim();
+    if (!s) return '';
+    const probe = s.replace(/[\u0000-\u0020]+/g, '');
+    const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(probe);
+    if (scheme && !/^(https?|mailto|tel|blob)$/i.test(scheme[1]) && !/^data:image\//i.test(probe)) return '#';
+    return ecoEsc(s);
+}
+
 const firebaseConfig = {
     apiKey: "AIzaSyDnUVkD4WZ_jpHK1cY1G_1DOvHSfkUropU",
     authDomain: "nqv8-9092f.firebaseapp.com",
@@ -172,8 +199,8 @@ async function loadDisputes() {
         card.innerHTML = `
             <div class="flex justify-between items-start mb-3">
                 <div>
-                    <p class="font-bold">${p.title}</p>
-                    <p class="text-xs text-zinc-500 mt-0.5">${p.compensation} · Filed: ${p.disputeFiledAt ? new Date(p.disputeFiledAt.toDate()).toLocaleString() : 'Unknown'}</p>
+                    <p class="font-bold">${ecoEsc(p.title)}</p>
+                    <p class="text-xs text-zinc-500 mt-0.5">${ecoEsc(p.compensation)} · Filed: ${ecoEsc(p.disputeFiledAt ? new Date(p.disputeFiledAt.toDate()).toLocaleString() : 'Unknown')}</p>
                 </div>
                 <span class="px-3 py-1 text-xs rounded-full flex-shrink-0 ml-3 ${
                     resolved   ? 'bg-emerald-500/20 text-emerald-400' :
@@ -189,19 +216,19 @@ async function loadDisputes() {
                 <div class="flex gap-4 mb-2">
                     <div class="text-center">
                         <p class="text-xs text-zinc-500">Worker</p>
-                        <p class="text-xl font-bold text-emerald-400">${p.claudeWorkerPct}%</p>
+                        <p class="text-xl font-bold text-emerald-400">${ecoEsc(p.claudeWorkerPct)}%</p>
                     </div>
                     <div class="text-center">
                         <p class="text-xs text-zinc-500">Poster</p>
-                        <p class="text-xl font-bold text-amber-400">${p.claudePosterPct}%</p>
+                        <p class="text-xl font-bold text-amber-400">${ecoEsc(p.claudePosterPct)}%</p>
                     </div>
                     <div class="flex-1">
                         <p class="text-xs text-zinc-500 mb-1">Claude Ruling</p>
-                        <p class="text-xs text-zinc-300">${p.claudeRuling}</p>
+                        <p class="text-xs text-zinc-300">${ecoEsc(p.claudeRuling)}</p>
                     </div>
                 </div>
                 ${p.disputeResolveTx ? `
-                <a href="https://arbiscan.io/tx/${p.disputeResolveTx}" target="_blank"
+                <a href="https://arbiscan.io/tx/${ecoEsc(p.disputeResolveTx)}" target="_blank"
                    class="text-xs text-cyan-400 hover:underline">
                     View on Arbiscan ↗
                 </a>` : ''}
@@ -211,7 +238,7 @@ async function loadDisputes() {
             <div class="bg-amber-500/10 border border-amber-500/20 rounded-xl p-3">
                 <p class="text-amber-400 text-xs font-medium">⚠️ Pending Resolution</p>
                 <p class="text-zinc-400 text-xs mt-1">Claude should have resolved this automatically. If it's been more than 5 minutes, there may have been an error.</p>
-                <button onclick="retryResolution('${doc.id}')" id="retry-${doc.id}"
+                <button onclick="retryResolution('${ecoJs(doc.id)}')" id="retry-${ecoEsc(doc.id)}"
                         class="mt-2 px-4 py-2 bg-amber-500 text-black text-xs font-semibold rounded-xl">
                     Retry Resolution
                 </button>
@@ -266,27 +293,27 @@ async function loadVerifications() {
         card.innerHTML = `
             <div class="flex justify-between items-start mb-3">
                 <div>
-                    <p class="font-bold">${c.name}</p>
-                    <p class="text-xs text-zinc-500">${c.entityType || 'Unknown entity'} · ${c.category || ''}</p>
+                    <p class="font-bold">${ecoEsc(c.name)}</p>
+                    <p class="text-xs text-zinc-500">${ecoEsc(c.entityType || 'Unknown entity')} · ${ecoEsc(c.category || '')}</p>
                 </div>
                 <span class="px-3 py-1 text-xs rounded-full ${c.verificationStatus === 'pending' ? 'bg-amber-500/20 text-amber-400' : 'bg-red-500/20 text-red-400'}">
-                    ${c.verificationStatus}
+                    ${ecoEsc(c.verificationStatus)}
                 </span>
             </div>
-            ${c.verificationResult?.summary ? `<p class="text-xs text-zinc-400 mb-3">${c.verificationResult.summary}</p>` : ''}
+            ${c.verificationResult?.summary ? `<p class="text-xs text-zinc-400 mb-3">${ecoEsc(c.verificationResult.summary)}</p>` : ''}
             ${c.verificationDocUrls?.length ? `
             <div class="flex gap-2 flex-wrap mb-3">
                 ${c.verificationDocUrls.map((url, i) => `
-                    <a href="${url}" target="_blank" class="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 rounded-xl text-xs text-cyan-400">
+                    <a href="${ecoUrl(url)}" target="_blank" class="px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 rounded-xl text-xs text-cyan-400">
                         📄 Document ${i + 1}
                     </a>`).join('')}
             </div>` : ''}
             <div class="flex gap-3">
-                <button onclick="approveVerification('${doc.id}')"
+                <button onclick="approveVerification('${ecoJs(doc.id)}')"
                         class="flex-1 py-2 bg-emerald-500 hover:bg-emerald-600 text-black text-sm font-semibold rounded-xl">
                     ✅ Approve
                 </button>
-                <button onclick="rejectVerification('${doc.id}')"
+                <button onclick="rejectVerification('${ecoJs(doc.id)}')"
                         class="flex-1 py-2 bg-red-600 hover:bg-red-700 text-white text-sm font-semibold rounded-xl">
                     ❌ Reject
                 </button>
@@ -340,9 +367,9 @@ async function loadSecurityLogs() {
         card.innerHTML = `
             <div class="flex justify-between items-start">
                 <div>
-                    <p class="text-sm font-semibold text-red-400">${log.type}</p>
-                    <p class="text-xs text-zinc-400 mt-1">@${log.username || 'unknown'} · ${log.timestamp?.toDate?.()?.toLocaleString?.() || ''}</p>
-                    <p class="text-xs text-zinc-300 mt-1">${log.reason || ''}</p>
+                    <p class="text-sm font-semibold text-red-400">${ecoEsc(log.type)}</p>
+                    <p class="text-xs text-zinc-400 mt-1">@${ecoEsc(log.username || 'unknown')} · ${ecoEsc(log.timestamp?.toDate?.()?.toLocaleString?.() || '')}</p>
+                    <p class="text-xs text-zinc-300 mt-1">${ecoEsc(log.reason || '')}</p>
                 </div>
             </div>
         `;
@@ -375,8 +402,8 @@ async function loadStats() {
 
     content.innerHTML = stats.map(s => `
         <div class="bg-zinc-900 rounded-2xl p-5 text-center">
-            <p class="text-xs text-zinc-500 uppercase tracking-wider mb-2">${s.label}</p>
-            <p class="text-3xl font-bold ${s.color}">${s.value}</p>
+            <p class="text-xs text-zinc-500 uppercase tracking-wider mb-2">${ecoEsc(s.label)}</p>
+            <p class="text-3xl font-bold ${ecoEsc(s.color)}">${ecoEsc(s.value)}</p>
         </div>
     `).join('');
 }
