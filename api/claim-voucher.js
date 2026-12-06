@@ -69,20 +69,26 @@ export default async function handler(req, res) {
 
         if (!receipt)                 return res.status(404).json({ error: 'Transaction not found. It may still be pending.' });
         if (receipt.status !== 1)     return res.status(400).json({ error: 'That transaction failed on-chain' });
-        if (receipt.from.toLowerCase() !== wallet) {
-            const short = a => a.slice(0, 6) + '...' + a.slice(-4);
-            return res.status(403).json({ error: `That payment was made from ${short(receipt.from)}, but the wallet saved on this account is ${short(wallet)}` });
-        }
-        if ((receipt.to || '').toLowerCase() !== REWARDS_CONTRACT_ADDRESS.toLowerCase()) {
-            return res.status(400).json({ error: 'That transaction is not a platform fee payment' });
-        }
-
-        // ── 4. Read the amount straight out of the FeesReceived event ─────
+        // ── 4. Find the fee inside the transaction ────────────────────────
+        // The proof of payment is the FeesReceived event from the rewards
+        // contract, not who sent the transaction or what it was sent to. A
+        // wallet that has its transactions relayed (a smart account, gas paid
+        // by someone else) shows the relayer as the sender and the wallet
+        // itself as the target, and the fee is every bit as paid.
         const feeLog = receipt.logs.find(l =>
             l.address.toLowerCase() === REWARDS_CONTRACT_ADDRESS.toLowerCase() &&
             l.topics[0] === FEES_RECEIVED_TOPIC
         );
-        if (!feeLog) return res.status(400).json({ error: 'No fee payment found in that transaction' });
+        if (!feeLog) return res.status(400).json({ error: 'That transaction is not a platform fee payment' });
+
+        // The payment must be this member's: either their wallet sent it, or
+        // the contract recorded their wallet as the payer.
+        const sender = receipt.from.toLowerCase();
+        const payer  = ('0x' + String(feeLog.topics[1] || '').slice(-40)).toLowerCase();
+        if (sender !== wallet && payer !== wallet) {
+            const short = a => a.slice(0, 6) + '...' + a.slice(-4);
+            return res.status(403).json({ error: `That payment was made from ${short(payer)}, but the wallet saved on this account is ${short(wallet)}` });
+        }
 
         // FeesReceived(address indexed payer, uint256 nqv8Amount, uint256 toOps, uint256 toPool)
         const decoded   = ethers.utils.defaultAbiCoder.decode(['uint256','uint256','uint256'], feeLog.data);
