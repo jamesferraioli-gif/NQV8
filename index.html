@@ -4570,7 +4570,7 @@ async function submitMetricsVerification() {
         }
 
         const rewardsContract = new ethers.Contract(REWARDS_CONTRACT_ADDRESS, REWARDS_ABI, signer);
-        const amountRaw = ethers.utils.parseUnits(String(metricsNQV8Amount), 18);
+        const amountRaw = feeRaw(metricsNQV8Amount, 'verify-metrics');
         const _ro1 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
         const _rw1 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], signer);
         const allowance = await _ro1.allowance(connectedAddress, REWARDS_CONTRACT_ADDRESS);
@@ -5501,14 +5501,33 @@ setInterval(() => { refreshIdToken(true); }, 30 * 60 * 1000); // tokens expire h
 // Exchange a paid fee transaction for a short-lived voucher that the
 // Edge endpoints accept as proof of payment.
 async function claimVoucher(txHash, purpose) {
-    const r = await fetch('/api/claim-voucher', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await authToken()}` },
-        body: JSON.stringify({ txHash, purpose })
-    });
-    const d = await r.json();
+    const ask = async signature => {
+        const r = await fetch('/api/claim-voucher', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await authToken()}` },
+            body: JSON.stringify(signature ? { txHash, purpose, signature } : { txHash, purpose })
+        });
+        return r.json();
+    };
+    let d = await ask();
+    // The server could not tell that the paying wallet belongs to this
+    // account. Signing a short message with that wallet proves it. Signing
+    // is free and moves nothing.
+    if (!d.success && d.needsSignature && d.signMessage && signer && typeof signer.signMessage === 'function') {
+        let signature = null;
+        try { signature = await signer.signMessage(d.signMessage); } catch (e) { /* declined: the first answer stands */ }
+        if (signature) d = await ask(signature);
+    }
     if (!d.success) throw new Error(d.error || 'Could not verify your payment');
     return d.voucher;
+}
+
+// What a fee is for is written into its amount: each paid job adds its own
+// few wei to its price, so the server can tell a plan payment from a posting
+// or dispute fee of the same size. Mirrors PURPOSE_TAG_WEI in api/_aikinds.js.
+const NQV8_FEE_TAG = { 'generate-flowmap': 1, 'verify-metrics': 2, 'verify-docs': 3 };
+function feeRaw(nqv8Amount, purpose) {
+    return ethers.utils.parseUnits(String(nqv8Amount), 18).add(NQV8_FEE_TAG[purpose] || 0);
 }
 
 // ── Paying from the right wallet ─────────────────────────────────────────
@@ -6680,7 +6699,7 @@ async function recordProtocolFee(amount, feeType, txHash, currency = 'USDC') {
 
                 btn.innerHTML = `Confirm ${verifNQV8Amount} NQV8 in wallet...`;
                 const rewardsContract = new ethers.Contract(REWARDS_CONTRACT_ADDRESS, REWARDS_ABI, signer);
-                const verifAmountRaw = ethers.utils.parseUnits(String(verifNQV8Amount), 18);
+                const verifAmountRaw = feeRaw(verifNQV8Amount, 'verify-docs');
                 const _ro3 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
                 const _rw3 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], signer);
                 const allowance = await _ro3.allowance(connectedAddress, REWARDS_CONTRACT_ADDRESS);
@@ -17544,13 +17563,14 @@ async function submitNewFlowMap(useAI = false) {
             else {
             // Pay the flow-map fee (NQV8_FEE.FLOWMAP)
             if (btnAI) btnAI.textContent = 'Paying...';
+            if (connectedAddress) setStatus(`Paying ${nqv8Amount} NQV8 from ${connectedAddress.slice(0, 6)}...${connectedAddress.slice(-4)}. Confirm it in your wallet app.`);
             const nqv8Raw = await nqv8Contract.balanceOf(connectedAddress);
             const nqv8Bal = parseFloat(ethers.utils.formatUnits(nqv8Raw, 18));
             if (nqv8Bal < nqv8Amount) {
                 return alert(`Insufficient NQV8. You need ${nqv8Amount} NQV8.`);
             }
             const rewardsContract = new ethers.Contract(REWARDS_CONTRACT_ADDRESS, REWARDS_ABI, signer);
-            const amountRaw = ethers.utils.parseUnits(String(nqv8Amount), 18);
+            const amountRaw = feeRaw(nqv8Amount, 'generate-flowmap');
             const _ro7 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
             const _rw7 = new ethers.Contract(NQV8_TOKEN_ADDRESS, ['function allowance(address,address) view returns (uint256)', 'function approve(address,uint256) returns (bool)'], signer);
             const allowance = await _ro7.allowance(connectedAddress, REWARDS_CONTRACT_ADDRESS);
@@ -17580,7 +17600,8 @@ async function submitNewFlowMap(useAI = false) {
             try { _voucherFlow = await claimVoucher(_txHash10, 'generate-flowmap'); }
             catch (e) {
                 if (/already been used/i.test(e.message)) { paidPendingClear('generate-flowmap'); throw new Error('That payment was already used for an earlier plan. Click the button again to start a new one.'); }
-                if (/different wallet|was made from/i.test(e.message)) throw new Error(e.message + '. Your payment is saved on this device. Switch your wallet app to the wallet that paid, then click the button again. You will not be charged twice.');
+                if (/different wallet|was made from/i.test(e.message)) throw new Error(e.message + '. Your payment is saved on this device. Switch your wallet app to the wallet that paid, click the button again, and sign the message it shows. You will not be charged twice.');
+                if (/fee for something else/i.test(e.message)) paidPendingClear('generate-flowmap');
                 throw e;
             }
             paidPendingClear('generate-flowmap');   // the payment is now a job; a failed job is retried or refunded on the server
