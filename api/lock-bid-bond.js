@@ -54,6 +54,14 @@ const STAKE_SELECTOR = '0xa694fc3a';
 /// stake — and claim the whole of it as cooldown-exempt.
 const STAKE_MAX_AGE_MS = 30 * 60 * 1000;
 
+/// Where a stake leaves a trace the server can find for itself: the token
+/// moving from the bidder to the staking contract.
+const NQV8_TOKEN     = '0x02b3EF81d6577507114BB26F91F1a8d0A7bB1B67';
+const TRANSFER_TOPIC = ethers.utils.id('Transfer(address,address,uint256)');
+/// Arbitrum makes about four blocks a second, so this is a little over the
+/// 30 minutes a stake may be old. The age itself is still checked by time.
+const STAKE_LOOKBACK_BLOCKS = 10000;
+
 const STAKING_ABI = [
     "function lockBond(bytes32 bondId, address holder, uint256 amount, bytes32 ref, uint8 kind, uint64 expiresAt, uint256 creditOnRelease) external",
     "function getBond(bytes32 bondId) external view returns (tuple(address holder, uint256 amount, bytes32 ref, uint8 kind, uint8 status, uint64 createdAt, uint64 expiresAt, uint256 creditOnRelease))",
@@ -144,6 +152,33 @@ async function verifiedStakeAmount(db, provider, stakeTxHash, holder, bondAmount
     } catch (e) {
         console.warn('stake verification failed:', e.message);
         return ethers.constants.Zero;
+    }
+}
+
+/**
+ * The bidder's own recent stakes, newest first, found on Arbitrum.
+ *
+ * The page is supposed to hand over the stake's transaction hash, but on a
+ * phone the wallet's answer often never reaches the page, and then a builder
+ * who staked for this bid was left serving the 30-day cooldown for nothing.
+ * The chain knows what they staked whether or not the page does.
+ *
+ * Returns hashes only. Each one still has to pass verifiedStakeAmount, so
+ * this widens where the proof is looked for, not what counts as proof.
+ */
+async function recentStakeTxs(provider, holder) {
+    try {
+        const latest = await provider.getBlockNumber();
+        const logs = await provider.getLogs({
+            address:   NQV8_TOKEN,
+            fromBlock: Math.max(0, latest - STAKE_LOOKBACK_BLOCKS),
+            toBlock:   latest,
+            topics:    [TRANSFER_TOPIC, ethers.utils.hexZeroPad(holder, 32), ethers.utils.hexZeroPad(STAKING_ADDRESS, 32)]
+        });
+        return [...new Set(logs.map(l => String(l.transactionHash).toLowerCase()).reverse())].slice(0, 6);
+    } catch (e) {
+        console.warn('could not look for recent stakes:', e.message);
+        return [];
     }
 }
 
@@ -254,6 +289,18 @@ export default async function handler(req, res) {
         let creditOnRelease = ethers.constants.Zero;
         if (stakeTxHash) {
             creditOnRelease = await verifiedStakeAmount(db, provider, stakeTxHash, holder, amountWei);
+        }
+        // The page did not say, or what it said did not cover the bond: look
+        // on the chain for what this wallet staked in the last half hour.
+        // A top-up made in two transactions counts as the sum of both.
+        if (creditOnRelease.lt(amountWei)) {
+            const tried = String(stakeTxHash || '').toLowerCase();
+            for (const hash of await recentStakeTxs(provider, holder)) {
+                if (hash === tried) continue;
+                creditOnRelease = creditOnRelease.add(
+                    await verifiedStakeAmount(db, provider, hash, holder, amountWei.sub(creditOnRelease)));
+                if (creditOnRelease.gte(amountWei)) break;
+            }
         }
 
         // ── 8. Expiry, so an undecided founder cannot strand the capital ──
