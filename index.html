@@ -1079,7 +1079,7 @@
 
             <button onclick="submitReview()" 
                     class="w-full py-5 bg-white text-black font-semibold rounded-3xl">
-                Submit Review & Release Funds
+                Submit Review
             </button>
         </div>
     </div>
@@ -10184,17 +10184,18 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
             const projSnap = await db.collection('subprojects').doc(projectId).get();
             const proj = projSnap.data();
             const isPoster = proj?.ownerUid === currentUser?.uid || proj?.posterUid === currentUser?.uid;
-            const isEquityOnly = proj?.compensationType === 'equity' || proj?.escrowType === 'equity';
+            // Cash is released when the founder accepts the submission, not
+            // here. The one thing a review releases is equity, and only the
+            // founder's review, on a bounty that pays equity and has not
+            // already transferred it.
+            const amountStr = String(proj?.acceptedBid?.amount || '');
+            const isEquityOnly = proj?.compensationType === 'equity' || proj?.escrowType === 'equity' ||
+                (amountStr.includes('%') && !amountStr.includes('$'));
+            const isMixedWithEquity = proj?.compensationType === 'mixed' && proj?.equityReserved;
+            const releasesEquity = isPoster && (isEquityOnly || isMixedWithEquity) &&
+                proj?.equityApproved && proj?.companyId && !proj?.equityTransferred;
             const reviewBtn = document.querySelector('#review-modal button[onclick="submitReview()"]');
-            if (reviewBtn) {
-                if (isPoster && isEquityOnly) {
-                    reviewBtn.textContent = 'Submit Review & Release Equity';
-                } else if (isPoster) {
-                    reviewBtn.textContent = 'Submit Review & Release Funds';
-                } else {
-                    reviewBtn.textContent = 'Submit Review';
-                }
-            }
+            if (reviewBtn) reviewBtn.textContent = releasesEquity ? 'Submit Review & Release Equity' : 'Submit Review';
         }
 
         function renderStars() {
