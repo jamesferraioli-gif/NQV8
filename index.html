@@ -6144,6 +6144,35 @@ async function onWalletConnected() {
     if (walletLabel) walletLabel.textContent = 'Disconnect Wallet';
     // Reload profile data to refresh on-chain balances
     if (typeof loadProfileData === 'function') loadProfileData();
+
+    // A bid that was waiting for a wallet: put its form back and carry on.
+    const waiting = window._bidAfterConnect;
+    window._bidAfterConnect = null;
+    if (waiting && Date.now() - waiting.at < 5 * 60000 && typeof placeBid === 'function') {
+        document.getElementById('wallet-picker-modal')?.remove();
+        document.getElementById('project-detail-modal')?.classList.remove('hidden');
+        placeBid(waiting.projectId, waiting.compensationType);
+    }
+}
+
+/// What the bidder has to do next, shown while a bid's wallet steps run. On a
+/// phone the wallet is another app, so without this the page looks frozen
+/// between prompts. An empty message takes it away.
+function bidStep(message) {
+    let el = document.getElementById('bid-step-modal');
+    if (!message) { if (el) el.remove(); return; }
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'bid-step-modal';
+        el.className = 'fixed inset-0 bg-black/95 flex items-center justify-center z-[999999]';
+        el.innerHTML = `<div class="bg-zinc-900 border border-zinc-700 rounded-3xl p-8 w-full max-w-sm mx-4 text-center" role="status" aria-live="polite">
+            <div class="text-4xl mb-4 animate-pulse"><i class="fa-solid fa-wallet" aria-hidden="true"></i></div>
+            <p id="bid-step-text" class="text-sm text-zinc-200"></p>
+            <p class="text-zinc-400 text-xs mt-3">If your wallet does not open by itself, switch to your wallet app, confirm, and come back to this page.</p>
+        </div>`;
+        document.body.appendChild(el);
+    }
+    document.getElementById('bid-step-text').textContent = message;
 }
 
 async function connectWalletDuringSignup() {
@@ -8572,12 +8601,16 @@ function hideEditPostingModal() {
         async function placeBid(projectId, compensationType = 'cash') {
             if (!currentUser || !currentUser.uid) return alert('Please log in to place a bid.');
             if (!connectedAddress) {
-                // Close bid modal so wallet picker is visible
+                // Close bid modal so wallet picker is visible. The bid is
+                // remembered and carried on with as soon as the wallet is
+                // connected (see onWalletConnected), so the bidder does not
+                // have to find the posting and start again.
                 document.getElementById('project-detail-modal')?.classList.add('hidden');
-                alert('Please connect your wallet first, then place your bid.');
+                window._bidAfterConnect = { projectId, compensationType, at: Date.now() };
                 await connectWallet();
                 return;
             }
+            window._bidAfterConnect = null;
             let amount = '';
 
             if (compensationType === 'cash') {
@@ -8681,12 +8714,18 @@ function hideEditPostingModal() {
                             if (allow.lt(shortRaw)) {
                                 // Exact amount, not a bucket — this one is large
                                 // enough that a padded figure would alarm people.
+                                bidStep(`Step 1 of 3: approve ${shortTxt} NQV8 for staking in your wallet.`);
                                 const ap = await nqv8W.approve(STAKING_CONTRACT_ADDRESS, shortRaw);
-                                await ap.wait();
+                                // Confirmed on Arbitrum directly: on a phone,
+                                // waiting through the wallet can hang for ever.
+                                bidStep('Approval sent. Waiting for it to confirm...');
+                                await confirmTx(ap);
                             }
+                            bidStep(`Step 2 of 3: confirm the ${shortTxt} NQV8 stake in your wallet.`);
                             const stx = await new ethers.Contract(STAKING_CONTRACT_ADDRESS, STAKING_ABI, signer)
                                 .stake(shortRaw);
-                            await stx.wait();
+                            bidStep('Stake sent. Waiting for it to confirm...');
+                            await confirmTx(stx);
                             // Proof of what was staked FOR this bid. Only this
                             // much skips the 30-day cooldown when the bond is
                             // released; stake they already held does not.
@@ -8701,8 +8740,10 @@ function hideEditPostingModal() {
                         // user is, not which wallet is theirs — without this a
                         // signed-in user could lock a stranger's stake.
                         const issuedAt = new Date().toISOString();
+                        bidStep(`${_didStake ? 'Step 3 of 3: sign' : 'Sign'} the message in your wallet. It proves this wallet is yours and costs nothing.`);
                         const sig = await signer.signMessage(
                             bidBondMessage(projectId, connectedAddress, issuedAt));
+                        bidStep('Locking your bond...');
 
                         // Nothing staked this time round? It may still be the
                         // same capital from an attempt that was abandoned
@@ -8729,6 +8770,8 @@ function hideEditPostingModal() {
                         }
                         return alert('Could not set up your bid bond: ' + m
                             + '\n\nYou have not been charged.' + _stakeNote(_didStake));
+                    } finally {
+                        bidStep('');
                     }
                 }
     
@@ -15190,7 +15233,7 @@ async function withdrawReleasedNQV8() {
         const tx = await new ethers.Contract(STAKING_CONTRACT_ADDRESS, STAKING_ABI, signer)
             .withdrawReleased(amt);
         if (btn) btn.textContent = 'Confirming...';
-        await tx.wait();
+        await confirmTx(tx);
         alert(`Withdrew ${_fmtNQV8(amt)} NQV8 to your wallet.`);
         await loadStaking();
         await refreshOnChainBalances().catch(() => {});
