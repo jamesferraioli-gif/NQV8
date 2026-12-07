@@ -65,8 +65,8 @@ export default async function handler(req, res) {
 
     const { projectId, reason } = req.body || {};
     if (!projectId) return res.status(400).json({ error: 'Missing projectId' });
-    if (!['losers', 'withdrawn', 'cancelled'].includes(reason)) {
-        return res.status(400).json({ error: 'reason must be losers, withdrawn or cancelled' });
+    if (!['losers', 'withdrawn', 'cancelled', 'completed'].includes(reason)) {
+        return res.status(400).json({ error: 'reason must be losers, withdrawn, cancelled or completed' });
     }
 
     try {
@@ -105,6 +105,29 @@ export default async function handler(req, res) {
             }
             targets = bids.filter(b => b.bidderUid !== project.acceptedBidderUid);
 
+        } else if (reason === 'completed') {
+            // The job is done and paid: the builder who did it gets their
+            // bond back. Either side may ask, since it only ever returns
+            // the builder's own collateral, and only once the poster (or the
+            // auto-release) has marked the bounty completed.
+            const isWinner = !caller.service && !!project.acceptedBidderUid && project.acceptedBidderUid === caller.uid;
+            if (!isOwner && !isWinner && !caller.service) {
+                return res.status(403).json({ error: 'Only the poster or the builder can settle this bond' });
+            }
+            if (project.status !== 'completed') {
+                return res.status(409).json({ error: 'This bounty is not completed yet' });
+            }
+            if (project.disputeFiled && !project.disputeResolved) {
+                return res.status(409).json({ error: 'A dispute is open on this bounty' });
+            }
+            targets = bids.filter(b => b.bidderUid === project.acceptedBidderUid);
+            // The accepted bid is also kept on its own, and is the copy that
+            // survives if the bid list is edited.
+            const won = project.acceptedBid;
+            if (won && won.bondWallet && !targets.some(b => String(b.bondWallet || '').toLowerCase() === String(won.bondWallet).toLowerCase())) {
+                targets.push(Object.assign({ bidderUid: project.acceptedBidderUid }, won));
+            }
+
         } else { // cancelled
             if (!isOwner && !caller.service) {
                 return res.status(403).json({ error: 'Only the poster can cancel this posting' });
@@ -129,7 +152,13 @@ export default async function handler(req, res) {
                    .map(w => w.toLowerCase())
         )];
 
+        // Recorded on the posting so nobody has to ask twice.
+        const settled = (outcome, txHash) => reason === 'completed'
+            ? ref.update({ bondOutcome: outcome, bondTxHash: txHash || null, bondSettledAt: new Date() }).catch(e => console.warn('could not record bond outcome:', e.message))
+            : Promise.resolve();
+
         if (wallets.length === 0) {
+            await settled('none');
             return res.status(200).json({
                 success: true, released: 0,
                 note: 'No bonded bids to release (bids placed before bonds, or none matching)'
@@ -158,6 +187,7 @@ export default async function handler(req, res) {
         }
 
         if (ids.length === 0) {
+            await settled(project.bondOutcome || 'none');
             return res.status(200).json({ success: true, released: 0, note: 'Nothing active to release' });
         }
 
@@ -183,7 +213,9 @@ export default async function handler(req, res) {
                 .map(b => db.collection('notifications').add({
                     recipientUid: b.bidderUid,
                     type:    'bond_released',
-                    message: reason === 'losers'
+                    message: reason === 'completed'
+                        ? `"${title}" is complete. Your ${Number(b.bondNQV8 || 0).toLocaleString()} NQV8 bond has been released. Withdraw it from the staking section of Tokenomics.`
+                        : reason === 'losers'
                         ? `Your bid on "${title}" wasn't selected. Your ${Number(b.bondNQV8 || 0).toLocaleString()} NQV8 stake has been released — withdraw it any time from Tokenomics, with no cooldown.`
                         : `"${title}" was cancelled by the poster. Your ${Number(b.bondNQV8 || 0).toLocaleString()} NQV8 stake has been released — withdraw it any time from Tokenomics, with no cooldown.`,
                     read: false,
@@ -200,6 +232,7 @@ export default async function handler(req, res) {
         if (reason === 'withdrawn') {
             await ref.update({ bids: bids.filter(b => b.bidderUid !== caller.uid) });
         }
+        await settled('released', txHash);
 
         return res.status(200).json({ success: true, reason, released: ids.length, txHash });
 

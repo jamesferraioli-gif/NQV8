@@ -12,6 +12,7 @@ import { gasOverrides } from './_gas.js';
 import { forwardEscrowFee } from './_rewards.js';
 import { notifyAndMail } from './_mail.js';
 import { findEscrow } from './_escrow.js';
+import { settleEngagementBond, bondWalletFor } from './_bonds.js';
 
 if (!getApps().length) {
     initializeApp({ credential: cert(JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT)) });
@@ -20,6 +21,16 @@ const db = getFirestore();
 
 const ARBITRUM_RPC            = 'https://arb1.arbitrum.io/rpc';
 const AUTO_RELEASE_DAYS       = parseInt(process.env.AUTO_RELEASE_DAYS || '7');
+
+/// The job is finished and paid, so the builder's bond goes back to them.
+/// Never fails the release it follows: the money has already moved.
+async function returnBuilderBond(db, provider, opsWallet, projectId, project) {
+    try {
+        const bond = await settleEngagementBond({ provider, signer: opsWallet, projectId, bondWallet: bondWalletFor(project), slashBps: 0, reason: 'completed' });
+        console.log(`bond outcome for ${projectId}:`, JSON.stringify(bond));
+        if (bond.ok) await db.collection('subprojects').doc(projectId).update({ bondOutcome: 'released', bondTxHash: bond.txHash || null, bondSettledAt: new Date() });
+    } catch (e) { console.error(`bond return failed for ${projectId}:`, e.message); }
+}
 
 export default async function handler(req, res) {
     if (req.method !== 'POST' && req.method !== 'GET') {
@@ -98,6 +109,8 @@ export default async function handler(req, res) {
                     escrowReleaseTxHash: tx.hash,
                     marketplacePostStatus: 'completed'
                 });
+
+                await returnBuilderBond(db, provider, opsWallet, projectId, project);
 
                 // Notify both parties
                 await notifyAndMail(db, {

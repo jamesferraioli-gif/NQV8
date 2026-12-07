@@ -12,6 +12,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { forwardEscrowFee } from './_rewards.js';
 import { opsAlert } from './_mail.js';
 import { findEscrow } from './_escrow.js';
+import { settleEngagementBond, bondWalletFor } from './_bonds.js';
 
 function getAdminDb() {
     if (!getApps().length) {
@@ -21,6 +22,16 @@ function getAdminDb() {
 }
 
 const ARBITRUM_RPC            = 'https://arb1.arbitrum.io/rpc';
+
+/// The job is finished and paid, so the builder's bond goes back to them.
+/// Never fails the release it follows: the money has already moved.
+async function returnBuilderBond(db, provider, opsWallet, projectId, project) {
+    try {
+        const bond = await settleEngagementBond({ provider, signer: opsWallet, projectId, bondWallet: bondWalletFor(project), slashBps: 0, reason: 'completed' });
+        console.log(`bond outcome for ${projectId}:`, JSON.stringify(bond));
+        if (bond.ok) await db.collection('subprojects').doc(projectId).update({ bondOutcome: 'released', bondTxHash: bond.txHash || null, bondSettledAt: new Date() });
+    } catch (e) { console.error(`bond return failed for ${projectId}:`, e.message); }
+}
 
 export default async function handler(req, res) {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -76,6 +87,8 @@ export default async function handler(req, res) {
         // whatever becomes of this; a failure leaves the fee in Operations.
         await forwardEscrowFee({ db: getAdminDb(), txHash: tx.hash, subprojectId: projectId, requestedBy: caller.uid || 'service' })
             .catch(e => console.error('escrow-release: fee forward failed:', e.message));
+
+        await returnBuilderBond(getAdminDb(), provider, opsWallet, projectId, project);
 
         return res.status(200).json({
             success: true,
