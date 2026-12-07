@@ -4879,6 +4879,40 @@ async function serverError(response, fallback) {
     return `${fallback} (HTTP ${response.status})`;
 }
 
+/// The wallet's signer, set to hand back a transaction's hash the moment the
+/// wallet gives one. The ordinary signer then asks the wallet to look the
+/// transaction up before it answers, and on a phone that question is often
+/// never answered once the wallet app has been in front, so every step after
+/// a confirmation hung. Receipts are read from Arbitrum directly (confirmTx).
+function walletSigner(p) {
+    const s = p.getSigner();
+    return typeof s.connectUnchecked === 'function' ? s.connectUnchecked() : s;
+}
+
+/// Wait for a wallet step, or for the chain to show it has already happened.
+/// `send` asks the wallet and resolves to the transaction; `landed` reads
+/// Arbitrum and resolves true once the step's effect is there. If the wallet's
+/// answer never reaches this page, the chain's does. Resolves to the hash, or
+/// null when only the chain answered.
+async function walletStep(send, landed, onSent) {
+    let stop = false;
+    const watch = (async () => {
+        while (!stop) {
+            await new Promise(r => setTimeout(r, 3000));
+            try { if (!stop && await landed()) return null; } catch (e) { /* try again */ }
+        }
+        return null;
+    })();
+    try {
+        const sent = send();
+        sent.catch(() => {});      // if the chain answers first, a late refusal from the wallet is not an error
+        const tx = await Promise.race([sent, watch]);
+        const hash = tx ? (typeof tx === 'string' ? tx : tx.hash) : null;
+        if (hash) { if (onSent) onSent(); await confirmTx(hash); }
+        return hash;
+    } finally { stop = true; }
+}
+
 async function confirmTx(tx) {
     if (!tx) throw new Error('No transaction to confirm');
     const hash = typeof tx === 'string' ? tx : tx.hash;
@@ -5977,7 +6011,7 @@ async function connectWithCoinbase() {
         if (coinbaseProvider) {
             const accounts = await coinbaseProvider.request({ method: 'eth_requestAccounts' });
             provider = new ethers.providers.Web3Provider(coinbaseProvider, 'any');
-            signer = provider.getSigner();
+            signer = walletSigner(provider);
             connectedAddress = accounts[0];
             await ensureArbitrum();
             await onWalletConnected();
@@ -6023,7 +6057,7 @@ async function connectInjected() {
     // If multiple wallets are injected, let the user choose via the browser prompt
     const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
     provider = new ethers.providers.Web3Provider(window.ethereum, 'any');
-    signer = provider.getSigner();
+    signer = walletSigner(provider);
     connectedAddress = accounts[0];
     await ensureArbitrum();
     await onWalletConnected();
@@ -6050,7 +6084,7 @@ async function connectWalletConnect() {
 
     await wcProvider.connect();
     provider = new ethers.providers.Web3Provider(wcProvider);
-    signer = provider.getSigner();
+    signer = walletSigner(provider);
     connectedAddress = await signer.getAddress();
     localStorage.setItem('nqvate_wc_address', connectedAddress);
     localStorage.setItem('nqvate_wc_connected', 'true');
@@ -6098,7 +6132,7 @@ async function ensureArbitrum() {
     // Re-init from the SAME underlying provider — never window.ethereum,
     // which would destroy a WalletConnect session.
     provider = new ethers.providers.Web3Provider(provider.provider, 'any');
-    signer = provider.getSigner();
+    signer = walletSigner(provider);
 }
 
 async function onWalletConnected() {
@@ -8714,23 +8748,27 @@ function hideEditPostingModal() {
                             if (allow.lt(shortRaw)) {
                                 // Exact amount, not a bucket — this one is large
                                 // enough that a padded figure would alarm people.
+                                // Each step is confirmed on Arbitrum directly,
+                                // and also counts as done once the chain shows
+                                // it: on a phone the wallet's own answer can
+                                // fail to reach this page.
                                 bidStep(`Step 1 of 3: approve ${shortTxt} NQV8 for staking in your wallet.`);
-                                const ap = await nqv8W.approve(STAKING_CONTRACT_ADDRESS, shortRaw);
-                                // Confirmed on Arbitrum directly: on a phone,
-                                // waiting through the wallet can hang for ever.
-                                bidStep('Approval sent. Waiting for it to confirm...');
-                                await confirmTx(ap);
+                                const tokenRO = new ethers.Contract(NQV8_TOKEN_ADDRESS, ["function allowance(address,address) view returns (uint256)"], ro);
+                                await walletStep(
+                                    () => nqv8W.approve(STAKING_CONTRACT_ADDRESS, shortRaw),
+                                    async () => (await tokenRO.allowance(connectedAddress, STAKING_CONTRACT_ADDRESS)).gte(shortRaw),
+                                    () => bidStep('Approval sent. Waiting for it to confirm...'));
                             }
                             bidStep(`Step 2 of 3: confirm the ${shortTxt} NQV8 stake in your wallet.`);
-                            const stx = await new ethers.Contract(STAKING_CONTRACT_ADDRESS, STAKING_ABI, signer)
-                                .stake(shortRaw);
-                            bidStep('Stake sent. Waiting for it to confirm...');
-                            await confirmTx(stx);
+                            const stx = { hash: await walletStep(
+                                () => new ethers.Contract(STAKING_CONTRACT_ADDRESS, STAKING_ABI, signer).stake(shortRaw),
+                                async () => (await stakeRO.availableToUnstake(connectedAddress)).gte(needRaw),
+                                () => bidStep('Stake sent. Waiting for it to confirm...')) };
                             // Proof of what was staked FOR this bid. Only this
                             // much skips the 30-day cooldown when the bond is
                             // released; stake they already held does not.
                             _stakeTxHash = stx.hash;
-                            rememberStakeTx(connectedAddress, stx.hash);
+                            if (stx.hash) rememberStakeTx(connectedAddress, stx.hash);
                             // From here on, a failure leaves real NQV8 staked.
                             // Silence would make that look like money vanishing.
                             _didStake = shortTxt;
@@ -11572,7 +11610,7 @@ async function viewUserProfile(uid) {
                 });
                 if (wcProvider.session || localStorage.getItem('nqvate_wc_connected') === 'true') {
                     provider = new ethers.providers.Web3Provider(wcProvider);
-                    signer = provider.getSigner();
+                    signer = walletSigner(provider);
                     connectedAddress = await signer.getAddress();
                     await onWalletConnected();
                     setTimeout(() => refreshOnChainBalances(), 1500);
