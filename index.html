@@ -5466,6 +5466,28 @@ async function releaseBidBonds(projectId, reason) {
     }
 }
 
+/// Bonds on jobs this member finished that were never handed back. Bounties
+/// completed before the release was automatic, or by a route with no server
+/// step (equity-only), leave the builder's bond locked; this returns it. The
+/// server checks the bounty really is completed and records the outcome, so
+/// each one is asked for once.
+async function settleMyFinishedBonds() {
+    if (!currentUser || settleMyFinishedBonds.busy) return 0;
+    settleMyFinishedBonds.busy = true;
+    let released = 0;
+    try {
+        const snap = await db.collection('subprojects').where('acceptedBidderUid', '==', currentUser.uid).where('status', '==', 'completed').get();
+        for (const doc of snap.docs) {
+            const p = doc.data(), won = p.acceptedBid || (p.bids || []).find(b => b.bidderUid === currentUser.uid) || {};
+            if (!won.bondWallet || p.bondOutcome || p.bondSettledAt) continue;
+            const r = await releaseBidBonds(doc.id, 'completed');
+            if (r && r.released) released += r.released;
+        }
+    } catch (e) { console.warn('could not check finished bonds:', e.message); }
+    settleMyFinishedBonds.busy = false;
+    return released;
+}
+
 /// A builder pulling their own bid. Unlike the others this IS awaited and
 /// surfaced — the bidder is standing there waiting for their stake back.
 async function withdrawBid(projectId) {
@@ -10179,6 +10201,9 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
             currentReviewRating = 0;
             renderStars();
             document.getElementById('review-modal').classList.remove('hidden');
+            // The job is complete: the builder's bond goes back. Either party
+            // reaching this screen is enough to make sure it has.
+            releaseBidBonds(projectId, 'completed');
 
             // Update button label based on who is reviewing
             const projSnap = await db.collection('subprojects').doc(projectId).get();
@@ -15166,6 +15191,9 @@ async function loadPlatformStaking() {
 
 async function loadStaking() {
     loadPlatformStaking();
+    // A bond from a finished job that was never returned is returned now,
+    // and the figures are read again once it has been.
+    if (connectedAddress) settleMyFinishedBonds().then(n => { if (n) loadStaking(); });
     const ids = ['stake-staked','stake-free','stake-bonded','stake-unbonding','stake-instant'];
     if (!connectedAddress) { ids.forEach(i => { const e=document.getElementById(i); if(e) e.textContent='—'; }); return; }
     try {
