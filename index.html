@@ -9505,12 +9505,21 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                 return { ok: false, reason: 'wrong-wallet', expected: e.worker };
             }
 
-            const tx = await escrowContract.submitDeliverables(escrowId);
-            await confirmTx(tx);
-            return { ok: true, txHash: tx.hash };
+            // Says what the wallet is being asked for, and counts as done once
+            // Arbitrum shows the escrow has left Active, so a wallet answer
+            // that never reaches this page cannot leave the submission hanging.
+            bidStep('Confirm in your wallet to record the delivery on-chain. This is what protects your payment.');
+            const watch = new ethers.Contract(escrowContract.address, ESCROW_ABI, new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
+            const hash = await walletStep(
+                () => escrowContract.submitDeliverables(escrowId),
+                async () => (await watch.escrows(escrowId)).status !== 0,
+                () => bidStep('Delivery sent. Waiting for it to confirm...'));
+            return { ok: true, txHash: hash };
         } catch (err) {
             console.warn('armEscrowSubmission failed:', err.message);
             return { ok: false, reason: err.message };
+        } finally {
+            bidStep('');
         }
     }
 
@@ -9671,13 +9680,30 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
             status: 'in-progress'
         });
 
+        // ── Tell the poster straight away ─────────────────────────────
+        // The work is saved, so the poster hears about it now. This used to
+        // wait until after the on-chain step below; if that step stalled in
+        // the wallet or its record could not be written, the poster was never
+        // told there was anything to review.
+        try {
+            notifyWorkSubmitted(project).catch(e => console.warn('work-submitted email failed:', e.message));
+            await createNotification(
+                project.posterUid || project.ownerUid,
+                'submission',
+                `@${currentUser.username} submitted work on: ${project.title}`,
+                { projectId: currentSubmitProjectId }
+            );
+        } catch (e) { console.warn('could not notify the poster:', e.message); }
+
         // ── Record the delivery on-chain ──────────────────────────────
         // Firestore first, chain second: if this call fails the submission is
         // still saved. The reverse order could arm an escrow with no record of
         // what was delivered.
         const _armed = await armEscrowSubmission(currentSubmitProjectId);
         if (!_armed.ok) {
-            await projectRef.update({ escrowArmFailed: true, escrowArmError: _armed.reason || 'unknown' });
+            // A note for the record only. The chain is what counts, so failing
+            // to write the note must not fail the submission.
+            await projectRef.update({ escrowArmFailed: true, escrowArmError: _armed.reason || 'unknown' }).catch(e => console.warn('could not note the on-chain failure:', e.message));
             if (_armed.reason === 'wrong-wallet') {
                 alert('Your work was submitted, but the delivery could not be recorded on-chain.\n\n'
                     + 'This bounty\'s escrow is held against ' + _armed.expected.slice(0, 6) + '…' + _armed.expected.slice(-4)
@@ -9693,18 +9719,8 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                 escrowSubmittedOnChain: true,
                 escrowSubmitTxHash:     _armed.txHash,
                 escrowArmFailed:        false
-            });
+            }).catch(e => console.warn('could not note the on-chain delivery:', e.message));
         }
-
-        // ── Notify poster that work was submitted ─────────────────────
-        notifyWorkSubmitted(project);
-
-        await createNotification(
-            project.posterUid || project.ownerUid,
-            'submission',
-            `@${currentUser.username} submitted work on: ${project.title}`,
-            { projectId: currentSubmitProjectId }
-        );
 
         hideSubmitWorkModal();
         // Fire virus scan in background — don't await
