@@ -21859,6 +21859,7 @@ function studioRenderBoard() {
     document.getElementById('flowmap-stats').innerHTML = STUDIO_ORDER.map(s =>
         `<span><span class="inline-block w-2 h-2 rounded-full align-middle mr-1.5" style="background:${ecoEsc(STUDIO_STAGES[s].css)}"></span>${ecoEsc(k[s])} ${ecoEsc(STUDIO_STAGES[s].label.toLowerCase())}</span>`).join('');
 
+    studioRenderPlans();
     studioRenderPhases();
     const shown = n => !STUDIO.phase || n.phase === STUDIO.phase, kk = STUDIO.phase ? studioCounts(STUDIO.nodes.filter(shown)) : k;
     const btn = (id, act, label, main) =>
@@ -24849,6 +24850,77 @@ function planPhases() {
 function planCanWriteUp(phase) { const ph = planPhases().find(x => x.name === phase); return !!ph && ph.outlined.some(n => n.planJobId); }
 function studioPhase(name) { STUDIO.phase = name && STUDIO.phase !== name ? name : null; studioRenderBoard(); }
 
+/// The plans whose parts are on this board, largest first. Normally one. A
+/// board ends up with two when a new plan was added alongside an old one, or
+/// when an old plan was put back after being replaced.
+function planGroups() {
+    const byPlan = new Map();
+    (STUDIO.nodes || []).forEach(n => {
+        if (!n.planJobId) return;
+        if (!byPlan.has(n.planJobId)) byPlan.set(n.planJobId, { id: n.planJobId, parts: [] });
+        byPlan.get(n.planJobId).parts.push(n);
+    });
+    return [...byPlan.values()].sort((a, b) => b.parts.length - a.parts.length);
+}
+/// Parts of a plan that nothing has happened to yet, so they can be removed
+/// without losing work: not posted, not being built, not done.
+function planUntouched(parts) { return parts.filter(n => studioStage(n) === 'todo' && !n.marketplacePostId); }
+
+function studioRenderPlans() {
+    const box = document.getElementById('studio-plans');
+    if (!box) return;
+    const plans = planGroups();
+    // Worth raising only while two plans still have parts nobody has started.
+    // Once one is tidied away, its finished or posted parts are just history.
+    const open = plans.filter(g => planUntouched(g.parts).length).length >= 2;
+    box.classList.toggle('hidden', !open);
+    if (!open) { box.innerHTML = ''; return; }
+    box.innerHTML = `<div class="bg-amber-500/10 border border-amber-500/30 rounded-2xl p-4">
+        <p class="text-sm font-semibold text-amber-300">This board holds parts from ${ecoEsc(plans.length)} plans</p>
+        <p class="text-sm text-zinc-300 mt-1">Choose the plan to keep. The parts of the other${plans.length > 2 ? 's' : ''} that have not been started are removed. Anything posted, being built or done stays on the board.</p>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-3">${plans.map((g, i) => {
+            const phases = [...new Set(g.parts.map(n => n.phase).filter(Boolean))];
+            return `<div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-3 min-w-0">
+                <p class="text-sm font-semibold">${ecoEsc(g.parts.length)} part${g.parts.length === 1 ? '' : 's'}</p>
+                <p class="text-[11px] text-zinc-400 mt-1.5 break-words">Starts with "${ecoEsc(g.parts[0].title || '')}"</p>
+                ${phases.length ? `<p class="text-[11px] text-zinc-400 mt-1.5 break-words">Phases: ${ecoEsc(phases.slice(0, 6).join(', '))}${phases.length > 6 ? ' and ' + ecoEsc(phases.length - 6) + ' more' : ''}</p>` : ''}
+                <button onclick="planKeepOnly(${i})" class="w-full mt-2 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white text-black hover:bg-cyan-300">Keep this plan</button>
+            </div>`;
+        }).join('')}</div>
+    </div>`;
+}
+
+/// Keep one plan on the board: remove the untouched parts of the others, and
+/// put the kept plan's overview (phases, blueprint, summary) back on the
+/// project, since the last plan written is the one whose overview is stored.
+async function planKeepOnly(index) {
+    const plans = planGroups(), keep = plans[index];
+    if (!keep || plans.length < 2 || planKeepOnly.busy) return;
+    const others = plans.filter(g => g !== keep).flatMap(g => g.parts), remove = planUntouched(others), stay = others.length - remove.length;
+    if (!remove.length) return alert('Every part of the other plan has been posted, started or finished, so there is nothing to remove.');
+    if (!await nqConfirm(`Remove ${remove.length} part${remove.length === 1 ? '' : 's'} that belong to the other plan?\n\nThe plan with ${keep.parts.length} parts stays.${stay ? ` ${stay} part${stay === 1 ? '' : 's'} of the other plan ${stay === 1 ? 'is' : 'are'} already posted, being built or done, and ${stay === 1 ? 'stays' : 'stay'} too.` : ''}\n\nRemoved parts cannot be brought back.`)) return;
+    planKeepOnly.busy = true;
+    try {
+        for (let i = 0; i < remove.length; i += 10) {
+            const batch = db.batch();
+            remove.slice(i, i + 10).forEach(n => batch.delete(db.collection('subprojects').doc(n.id)));
+            await batch.commit();
+        }
+        // The kept plan's own record holds its overview. Only the member who
+        // had it generated can read that; for anyone else the parts are still
+        // tidied and the overview is left as it is.
+        try {
+            const made = await db.collection('aiJobs').doc(String(keep.id).toLowerCase()).get();
+            const job = made.exists ? made.data() : null;
+            if (job && job.result && job.result.plan) await planSaveOverview(STUDIO.id, job.result.plan, job.input && job.input.stack);
+        } catch (e) { console.warn('The kept plan\'s overview could not be restored:', e.message); }
+        STUDIO.phase = null;
+        await studioRefresh();
+    } catch (e) {
+        alert('Could not remove the parts: ' + e.message);
+    } finally { planKeepOnly.busy = false; }
+}
+
 function studioRenderPhases() {
     const box = document.getElementById('studio-phases');
     if (!box) return;
@@ -26525,6 +26597,8 @@ async function showsAdminRemove(postId) {
             </div>
 
             <!-- The phases of the plan. Choosing one shows only its parts. -->
+            <!-- Shown only when the board holds parts from more than one plan -->
+            <div id="studio-plans" class="hidden mb-6"></div>
             <div id="studio-phases" class="hidden mb-6"></div>
 
             <!-- The board: one column per stage -->
