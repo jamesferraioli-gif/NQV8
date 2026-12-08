@@ -17867,7 +17867,7 @@ async function postNodeToMarketplace(nodeId, title) {
 
         // Pre-fill title and description
         document.getElementById('bounty-title').value = node.title || '';
-        document.getElementById('bounty-desc').value = planBountyText(node);
+        document.getElementById('bounty-desc').value = planBountyText(node, companyDoc.exists ? (companyDoc.data().studioPlan || {}).blueprint : null);
 
     } catch(e) {
         alert('Failed: ' + e.message);
@@ -25162,12 +25162,21 @@ function showFlowNodeModal(node) {
 /// build, what to hand over, and how it will be checked.
 /// Everything the part's own window shows goes into the posting, so a
 /// builder bids on the same specification the founder is looking at.
-function planBountyText(node) {
+function planBountyText(node, blueprint) {
     const block = (title, items) => (items || []).length ? `\n\n${title}\n${items.map(x => '- ' + x).join('\n')}` : '';
+    // A part is written against the plan's blueprint, which a bidder cannot
+    // see. The names this part is responsible for go into the posting, so
+    // "as named in the blueprint" means something to whoever reads it.
+    const bp = blueprint || {}, mine = x => x && String(x.part || '').trim().toLowerCase() === String(node.title || '').trim().toLowerCase();
+    const names = [
+        ...(bp.tables || []).filter(mine).map(t => `Table ${t.name}${t.fields ? ': ' + t.fields : ''}`),
+        ...(bp.routes || []).filter(mine).map(r => `Route ${r.route}${r.purpose ? ': ' + r.purpose : ''}`),
+        ...(bp.pages || []).filter(mine).map(g => `Page ${g.path}${g.purpose ? ': ' + g.purpose : ''}`)
+    ];
     const steps = (node.steps || []).length ? `\n\nHOW TO BUILD IT\n${node.steps.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : (node.instructions ? '\n\nHOW TO BUILD IT\n' + node.instructions : '');
     const line = (label, items) => (items || []).length ? `\n\n${label}: ${items.join(', ')}` : '';
-    return `${node.description || ''}${block('REQUIREMENTS FROM THE FOUNDER', node.requirements)}${block('NEEDS THESE FINISHED FIRST', node.dependencies)}${block('DELIVERABLES', node.deliverables)}${block('DONE WHEN', node.acceptanceCriteria)}${steps}${block('BEST PRACTICES', node.bestPractices)}${block('COMMON PITFALLS', node.pitfalls)}${line('Suggested tools', node.tools)}${line('Skills needed', node.skills)}`.trim();
-}
+    return `${node.description || ''}${block('REQUIREMENTS FROM THE FOUNDER', node.requirements)}${block('NEEDS THESE FINISHED FIRST', node.dependencies)}${block('NAMES FROM THE BLUEPRINT (use these exactly)', names)}${block('DELIVERABLES', node.deliverables)}
+    }
 
 // ── the plan: the whole thing ───────────────────────────────────────────
 function planTotals() {
