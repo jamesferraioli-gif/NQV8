@@ -14511,7 +14511,9 @@ async function checkAndImprovePosting(title, description, category, compensation
         const response = await fetch('/api/improve-posting', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await authToken()}` },
-            body: JSON.stringify({ title, description, category, compensationType, postingType })
+            // A part posted from a plan already carries its full specification
+            // (it has a DONE WHEN list), so it is judged but not rewritten.
+            body: JSON.stringify({ title, description, category, compensationType, postingType, keepText: !!window._postingFromNodeId && /\nDONE WHEN\n/.test(description) })
         });
 
         if (!response.ok) {
@@ -14595,6 +14597,9 @@ function hideImproveLoadingModal() {
 function showImproveSuggestionsModal(original, improved, changes, onConfirm, timeframe, bond) {
     document.getElementById('improve-suggestions-modal')?.remove();
 
+    // Nothing was rewritten (a part posted from a plan): there is one version,
+    // so the window shows it once and asks only for the target and the bond.
+    const same = String(improved).trim() === String(original).trim();
     const modal = document.createElement('div');
     modal.id = 'improve-suggestions-modal';
     modal.className = 'fixed inset-0 bg-black/95 flex items-start justify-center z-[999999] overflow-y-auto py-6';
@@ -14612,14 +14617,14 @@ function showImproveSuggestionsModal(original, improved, changes, onConfirm, tim
             <div class="flex items-center justify-between mb-2">
                 <div class="flex items-center gap-3">
                     <span class="text-3xl"><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i></span>
-                    <h3 class="text-2xl font-bold">Claude Suggested Improvements</h3>
+                    <h3 class="text-2xl font-bold">${same ? 'Review Your Posting' : 'Claude Suggested Improvements'}</h3>
                 </div>
                 <button onclick="document.getElementById('improve-suggestions-modal')?.remove(); unlockTxButtons(true); resetPostingButtons();" class="text-zinc-500 hover:text-white text-2xl leading-none">×</button>
             </div>
-            <p class="text-zinc-400 text-sm mb-6">Your posting was reviewed for clarity and concrete deliverables. Choose which version to use — you must select one to continue.</p>
+            <p class="text-zinc-400 text-sm mb-6">${same ? 'This posting carries the full specification from your plan, so it goes out as written. Set the target and check the bond below.' : 'Your posting was reviewed for clarity and concrete deliverables. Choose which version to use — you must select one to continue.'}</p>
 
             <!-- What changed -->
-            <div class="bg-cyan-500/10 border border-cyan-500/20 rounded-2xl p-4 mb-6">
+            <div class="${same || !changes.length ? 'hidden ' : ''}bg-cyan-500/10 border border-cyan-500/20 rounded-2xl p-4 mb-6">
                 <p class="text-cyan-400 text-sm font-semibold mb-2">What was improved:</p>
                 <ul class="space-y-1">
                     ${changes.map(c => `<li class="text-zinc-300 text-sm flex gap-2"><span class="text-emerald-400 flex-shrink-0">✓</span>${ecoEsc(c)}</li>`).join('')}
@@ -14707,21 +14712,21 @@ function showImproveSuggestionsModal(original, improved, changes, onConfirm, tim
             </div>` : ''}
 
             <!-- Side by side comparison -->
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-                <div class="border-2 border-zinc-700 rounded-2xl p-5" id="original-panel">
-                    <p class="text-xs text-zinc-500 font-semibold uppercase tracking-wider mb-3">Your Original</p>
+            <div class="grid grid-cols-1 ${same ? '' : 'md:grid-cols-2 '}gap-4 mb-6">
+                <div class="border-2 border-zinc-700 rounded-2xl p-5 ${same ? 'max-h-96 overflow-y-auto' : ''}" id="original-panel">
+                    <p class="text-xs text-zinc-500 font-semibold uppercase tracking-wider mb-3">${same ? 'Your Posting' : 'Your Original'}</p>
                     <p class="text-zinc-300 text-sm leading-relaxed whitespace-pre-wrap">${ecoEsc(original)}</p>
                 </div>
-                <div class="border-2 border-emerald-500/40 bg-emerald-500/5 rounded-2xl p-5" id="improved-panel">
+                <div class="${same ? 'hidden ' : ''}border-2 border-emerald-500/40 bg-emerald-500/5 rounded-2xl p-5" id="improved-panel">
                     <p class="text-xs text-emerald-400 font-semibold uppercase tracking-wider mb-3">Claude's Version</p>
                     <p class="text-zinc-300 text-sm leading-relaxed whitespace-pre-wrap">${ecoEsc(improved)}</p>
                 </div>
             </div>
 
             <!-- Must choose one -->
-            <p class="text-center text-xs text-zinc-500 mb-4">You must choose one option to proceed with your posting.</p>
+            <p class="${same ? 'hidden ' : ''}text-center text-xs text-zinc-500 mb-4">You must choose one option to proceed with your posting.</p>
 
-            <div class="grid grid-cols-2 gap-4">
+            <div class="${same ? 'hidden' : 'grid'} grid-cols-2 gap-4">
                 <button id="keep-original-btn"
                         onclick="selectPostingVersion('original')"
                         class="py-4 border-2 border-zinc-600 hover:border-zinc-400 rounded-2xl font-medium text-zinc-300 transition-all">
@@ -14746,7 +14751,7 @@ function showImproveSuggestionsModal(original, improved, changes, onConfirm, tim
                     disabled
                     onclick=\"confirmPostingVersion()\"
                     class=\"w-full mt-4 py-4 bg-white text-black font-semibold rounded-2xl opacity-30 cursor-not-allowed transition-all\">
-                Continue with Selected Version →
+                ${same ? 'Continue →' : 'Continue with Selected Version →'}
             </button>
         </div>
     `;
@@ -14756,6 +14761,7 @@ function showImproveSuggestionsModal(original, improved, changes, onConfirm, tim
     window._postingVersions = { original, improved };
     window._selectedPostingVersion = null;
     window._onPostingConfirm = onConfirm;
+    if (same) selectPostingVersion('original');     // the only version there is
 
     // Flag a target faster than Claude thinks is feasible. Advisory only —
     // they can still post it, but a builder who accepts an impossible
@@ -24845,7 +24851,10 @@ function planPhases() {
             outlined: parts.filter(n => planOutlined(n) && studioStage(n) !== 'done'),
             written: parts.some(n => (n.steps || []).length >= 3)
         };
-    }).filter(x => x.parts.length);
+    }).filter(x => x.parts.length)
+      // In build order: a phase sits where its first part sits on the board,
+      // whatever order the stored overview happens to list the phases in.
+      .sort((a, b) => nodes.indexOf(a.parts[0]) - nodes.indexOf(b.parts[0]));
 }
 function planCanWriteUp(phase) { const ph = planPhases().find(x => x.name === phase); return !!ph && ph.outlined.some(n => n.planJobId); }
 function studioPhase(name) { STUDIO.phase = name && STUDIO.phase !== name ? name : null; studioRenderBoard(); }
@@ -25151,10 +25160,13 @@ function showFlowNodeModal(node) {
 
 /// The text a bounty starts with when it is posted from a part: what to
 /// build, what to hand over, and how it will be checked.
+/// Everything the part's own window shows goes into the posting, so a
+/// builder bids on the same specification the founder is looking at.
 function planBountyText(node) {
     const block = (title, items) => (items || []).length ? `\n\n${title}\n${items.map(x => '- ' + x).join('\n')}` : '';
-    const how = (node.steps || []).length ? '' : (node.instructions ? '\n\n' + node.instructions : '');
-    return `${node.description || ''}${how}${block('DELIVERABLES', node.deliverables)}${block('DONE WHEN', node.acceptanceCriteria)}${(node.tools || []).length ? '\n\nSuggested tools: ' + node.tools.join(', ') : ''}`.trim();
+    const steps = (node.steps || []).length ? `\n\nHOW TO BUILD IT\n${node.steps.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : (node.instructions ? '\n\nHOW TO BUILD IT\n' + node.instructions : '');
+    const line = (label, items) => (items || []).length ? `\n\n${label}: ${items.join(', ')}` : '';
+    return `${node.description || ''}${block('REQUIREMENTS FROM THE FOUNDER', node.requirements)}${block('NEEDS THESE FINISHED FIRST', node.dependencies)}${block('DELIVERABLES', node.deliverables)}${block('DONE WHEN', node.acceptanceCriteria)}${steps}${block('BEST PRACTICES', node.bestPractices)}${block('COMMON PITFALLS', node.pitfalls)}${line('Suggested tools', node.tools)}${line('Skills needed', node.skills)}`.trim();
 }
 
 // ── the plan: the whole thing ───────────────────────────────────────────
