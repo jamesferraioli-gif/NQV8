@@ -119,13 +119,14 @@ export function detailFields(d) {
     d = d || {};
     const low = num(d.budgetLowUSD, 0, 250000), high = num(d.budgetHighUSD, 0, 250000), ok = low !== null && high !== null && high >= low && high > 0;
     return {
-        deliverables: list(d.deliverables, 6, 220),
-        acceptanceCriteria: list(d.acceptanceCriteria, 7, 240),
-        steps: list(d.steps, 9, 320),
+        // Long enough that a specific check or step is never cut mid-word.
+        deliverables: list(d.deliverables, 6, 400),
+        acceptanceCriteria: list(d.acceptanceCriteria, 7, 400),
+        steps: list(d.steps, 9, 400),
         // The older field, still read by postings made from a part.
-        instructions: list(d.steps, 9, 320).map((s, i) => `${i + 1}. ${s}`).join('\n'),
-        bestPractices: list(d.bestPractices, 5, 240),
-        pitfalls: list(d.pitfalls, 4, 240),
+        instructions: list(d.steps, 9, 400).map((s, i) => `${i + 1}. ${s}`).join('\n'),
+        bestPractices: list(d.bestPractices, 5, 400),
+        pitfalls: list(d.pitfalls, 4, 400),
         tools: list(d.tools, 8, 60),
         skills: list(d.skills, 6, 40),
         budgetLowUSD: ok ? low : null,

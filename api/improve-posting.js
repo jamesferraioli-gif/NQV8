@@ -151,6 +151,10 @@ export default async function handler(req, res) {
     if (!caller) return res.status(401).json({ error: 'Unauthorized' });
 
     const { title, description, category, compensation, compensationType, postingType } = req.body || {};
+    // A posting made from a written-up plan part is already a full
+    // specification. It is not rewritten: only the timeframe and the delivery
+    // risk are judged, and the text goes out exactly as the plan wrote it.
+    const keepText = req.body && req.body.keepText === true;
 
     if (!description || description.trim().length < 10) {
         return res.status(400).json({ error: 'Description too short' });
@@ -165,7 +169,9 @@ Compensation offered: ${compensation || 'Not specified'}
 
 Original Description:
 ${description}
-
+${keepText ? `
+This description is already a complete specification. Do NOT rewrite it. Set "improved" to the single word SAME and "changes" to an empty list. Still estimate the timeframe and rate the delivery risk from it.
+` : ''}
 Return only the JSON object.`;
 
     try {
@@ -183,6 +189,7 @@ Return only the JSON object.`;
         });
 
         // The description half is the contract the posting flow depends on.
+        if (keepText) { parsed.improved = description; parsed.changes = []; }
         if (!parsed.improved || !Array.isArray(parsed.changes)) {
             return res.status(502).json({ error: 'Claude did not return a usable posting review' });
         }
