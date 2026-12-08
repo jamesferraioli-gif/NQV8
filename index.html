@@ -25175,8 +25175,8 @@ function planBountyText(node, blueprint) {
     ];
     const steps = (node.steps || []).length ? `\n\nHOW TO BUILD IT\n${node.steps.map((x, i) => `${i + 1}. ${x}`).join('\n')}` : (node.instructions ? '\n\nHOW TO BUILD IT\n' + node.instructions : '');
     const line = (label, items) => (items || []).length ? `\n\n${label}: ${items.join(', ')}` : '';
-    return `${node.description || ''}${block('REQUIREMENTS FROM THE FOUNDER', node.requirements)}${block('NEEDS THESE FINISHED FIRST', node.dependencies)}${block('NAMES FROM THE BLUEPRINT (use these exactly)', names)}${block('DELIVERABLES', node.deliverables)}
-    }
+    return `${node.description || ''}${block('REQUIREMENTS FROM THE FOUNDER', node.requirements)}${block('NEEDS THESE FINISHED FIRST', node.dependencies)}${block('NAMES FROM THE BLUEPRINT (use these exactly)', names)}${block('DELIVERABLES', node.deliverables)}${block('DONE WHEN', node.acceptanceCriteria)}${steps}${block('BEST PRACTICES', node.bestPractices)}${block('COMMON PITFALLS', node.pitfalls)}${line('Suggested tools', node.tools)}${line('Skills needed', node.skills)}`.trim();
+}
 
 // ── the plan: the whole thing ───────────────────────────────────────────
 function planTotals() {
