@@ -18493,9 +18493,13 @@ function showCompanyManageModal(companyId, company) {
                         <i class="fa-solid fa-users" aria-hidden="true"></i> Team
                     </button>
                 </div>
+                <button onclick="document.getElementById('company-manage-modal').remove(); githubSheet(window._manageModalCompanyId)"
+                        class="w-full py-3 border border-zinc-600 text-zinc-300 text-sm rounded-xl hover:bg-zinc-800">
+                    <i class="fa-brands fa-github" aria-hidden="true"></i> GitHub
+                </button>
                 <button onclick="document.getElementById('company-manage-modal').remove(); showCompanyDetail(window._manageModalCompanyId, window._manageModalCompany)"
                         class="w-full py-3 border border-zinc-600 text-zinc-300 text-sm rounded-xl hover:bg-zinc-800">
-                    <i class="fa-solid fa-gear" aria-hidden="true"></i> Manage
+                    <i class="fa-solid fa-gear" aria-hidden="true"></i> Company page and settings
                 </button>
                 ${isFounder ? `
                 <button onclick="document.getElementById('company-manage-modal').remove(); showFounderControls()"
@@ -22291,6 +22295,20 @@ async function studioRefresh() {
 function loadStudioProject() { return studioRefresh(); }
 function renderBuildTab() { return studioRefresh(); }
 function studioPick(id) { currentStudioProjectId = id || null; return studioRefresh(); }
+
+/// The same management window the Profile page opens, for the project on the board.
+async function studioManage() {
+    if (!currentUser) { showAuthModal(); return; }
+    const id = currentStudioProjectId || STUDIO.id;
+    if (!id) return alert('Select a project first.');
+    let company = STUDIO.id === id && STUDIO.company ? STUDIO.company : null;
+    if (!company) {
+        try { const d = await db.collection('companies').doc(id).get(); company = d.exists ? d.data() : null; } catch (e) { company = null; }
+    }
+    if (!company) return alert('That project could not be loaded. Please try again.');
+    if (company.ownerUid !== currentUser.uid) return alert('Only the owner can manage this project.');
+    showCompanyManageModal(id, Object.assign({}, company, { id, role: 'owner' }));
+}
 
 function studioRenderBoard() {
     const empty = document.getElementById('plan-empty'), wrap = document.getElementById('plan-flowmap'), board = document.getElementById('studio-board');
@@ -27468,6 +27486,10 @@ async function showsAdminRemove(postId) {
                     class="flex-1 bg-zinc-900 border border-zinc-700 rounded-2xl px-5 py-3 outline-none text-sm min-w-0">
                 <option value="">— Select a project —</option>
             </select>
+            <button onclick="studioManage()" aria-label="Manage this project"
+                    class="px-5 py-3 border border-zinc-700 text-white font-medium rounded-2xl text-sm flex items-center gap-2 hover:bg-zinc-800 flex-shrink-0">
+                <i class="fa-solid fa-gear" aria-hidden="true"></i> Manage
+            </button>
             <button onclick="showNewFlowMapModal()"
                     class="px-5 py-3 bg-white text-black font-semibold rounded-2xl text-sm flex items-center gap-2 hover:bg-cyan-400 transition-colors flex-shrink-0">
                 <i class="fa-solid fa-plus"></i> New Plan
