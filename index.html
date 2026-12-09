@@ -12759,7 +12759,7 @@ async function showCompanyDetail(companyId, company) {
         <div class="bg-zinc-800 rounded-3xl p-6 mb-8">
             <div class="flex justify-between mb-4">
                 <h3 class="font-semibold text-lg">Live Stats</h3>
-                ${isOwner ? `<button onclick="showEditCompanyStats('${ecoJs(companyId)}', ${ecoEsc(JSON.stringify(company))})" class="px-5 py-2 bg-white text-black text-sm rounded-2xl"><i class="fa-solid fa-pen" aria-hidden="true"></i> Edit</button>` : ''}
+                ${isOwner ? `<div class="flex flex-wrap gap-2 justify-end"><button onclick="companyPictureSheet('${ecoJs(companyId)}')" class="px-5 py-2 border border-zinc-700 text-sm rounded-2xl"><i class="fa-solid fa-image" aria-hidden="true"></i> NQVerse picture</button><button onclick="showEditCompanyStats('${ecoJs(companyId)}', ${ecoEsc(JSON.stringify(company))})" class="px-5 py-2 bg-white text-black text-sm rounded-2xl"><i class="fa-solid fa-pen" aria-hidden="true"></i> Edit</button></div>` : ''}
             </div>
             <div class="grid grid-cols-2 gap-6 text-sm">
                 <div><span class="text-zinc-400">Status:</span> <span class="font-medium ${company.projectStatus === 'live' ? 'text-emerald-400' : company.projectStatus === 'inactive' ? 'text-zinc-400' : 'text-amber-400'}">${company.projectStatus === 'live' ? 'Live' : company.projectStatus === 'inactive' ? 'Inactive' : 'In Development'}</span></div>
@@ -19477,6 +19477,7 @@ function ecoBuildModel() {
         // scale and easing towards a ceiling: smallest 4, largest under 13.
         const pl = {
             id: c.id, name: c.name || 'Unnamed company', entityType: c.et || '', verified: !!c.ver, live: !!c.live, ownerUid: c.owner || null,
+            desc: c.desc || '', web: c.web || '', img: c.img || '',
             members: new Map(), memberCount: c.mc || 0,
             bountyCounts: { open: bc[0] || 0, active: bc[1] || 0, done: bc[2] || 0 }, bountyTitles: c.bt || [],
             value: c.value || 0, valueFrom: c.vf || '', raised: c.raised || 0, followers: c.fol || 0,
@@ -20292,6 +20293,7 @@ function ecoPanelHtml(node) {
         return `${close}<p class="text-xs uppercase tracking-wider ${pl.verified ? 'text-emerald-300' : 'text-blue-300'} mb-1">Company</p>
             <h2 class="text-xl font-bold pr-8">${ecoEsc(pl.name)}</h2>
             <p class="text-xs text-zinc-400 mb-3">${ecoEsc(pl.entityType || 'Project')} · ${pl.verified ? 'Verified' : 'Unverified'} · ${pl.live ? 'Live' : 'Building'}</p>
+            ${ecoCompanyAbout(pl)}
             ${ecoFollowBtn('company', pl.id)}
             ${ecoIsMine(pl) ? `<button onclick="ecoLayerEnter('${ecoJs(pl.id)}')" class="w-full mb-3 py-2.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-black text-sm font-bold"><i class="fa-solid fa-screwdriver-wrench" aria-hidden="true"></i> Step inside — plan &amp; build</button>` : ''}
             <div class="grid grid-cols-2 gap-2 text-center mb-2">
@@ -24891,6 +24893,93 @@ function planPhases() {
 }
 function planCanWriteUp(phase) { const ph = planPhases().find(x => x.name === phase); return !!ph && ph.outlined.some(n => n.planJobId); }
 function studioPhase(name) { STUDIO.phase = name && STUDIO.phase !== name ? name : null; studioRenderBoard(); }
+
+/// What a company is, on its card in the NQVerse: its picture if the founder
+/// uploaded one, a short description with the rest a click away, and a link
+/// to its website. Each piece appears only if the company has it.
+function ecoCompanyAbout(pl) {
+    const desc = String(pl.desc || '').trim(), cut = 220;
+    let head = desc, rest = '';
+    if (desc.length > cut + 40) { const at = desc.lastIndexOf(' ', cut); head = desc.slice(0, at > 120 ? at : cut); rest = desc.slice(head.length); }
+    let host = ''; try { host = pl.web ? new URL(pl.web).hostname.replace(/^www\./, '') : ''; } catch (e) { host = ''; }
+    const picture = pl.img && String(pl.img).startsWith('https://firebasestorage.googleapis.com/') ? pl.img : '';
+    return `${picture ? `<img src="${ecoUrl(picture)}" alt="" loading="lazy" onerror="this.remove()" class="eco-company-picture w-full max-h-48 object-cover rounded-xl mb-3">` : ''}
+            ${desc ? `<p class="eco-company-desc text-sm text-zinc-300 mb-3 break-words">${ecoEsc(head)}${rest ? `<span class="hidden">${ecoEsc(rest)}</span><span>…</span> <button onclick="const more=this.previousElementSibling.previousElementSibling,dots=this.previousElementSibling;more.classList.toggle('hidden');dots.classList.toggle('hidden');this.textContent=more.classList.contains('hidden')?'more':'less'" class="text-xs text-cyan-400 hover:underline">more</button>` : ''}</p>` : ''}
+            ${host ? `<a href="${ecoUrl(pl.web)}" target="_blank" rel="noopener noreferrer" class="eco-company-site block w-full text-center mb-3 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-sm font-semibold"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Visit ${ecoEsc(host)}</a>` : ''}`;
+}
+
+/// A picture for the company's card in the NQVerse. Optional: a company with
+/// none simply has no picture on its card.
+const COMPANY_PICTURE_MAX = 2 * 1024 * 1024;
+async function companyPictureSheet(companyId) {
+    if (!currentUser) { showAuthModal(); return; }
+    let company = null;
+    try { const d = await db.collection('companies').doc(companyId).get(); company = d.exists ? d.data() : null; } catch (e) { company = null; }
+    if (!company || company.ownerUid !== currentUser.uid) return alert('Only the owner can change this picture.');
+    const has = company.nqverseImage && String(company.nqverseImage).startsWith('https://firebasestorage.googleapis.com/');
+    nqvSheet(`<h2 class="text-xl font-bold mb-2 break-words">NQVerse picture: ${ecoEsc(company.name || 'your company')}</h2>
+        <p class="text-sm text-zinc-300 mb-4">Shown at the top of this company's card when someone opens it in the NQVerse. A product screenshot or a logo works well. It is optional: with no picture, the card shows the description and website link only.</p>
+        ${has ? `<img src="${ecoUrl(company.nqverseImage)}" alt="Current picture" class="w-full max-h-48 object-cover rounded-xl mb-4">` : `<p class="text-sm text-zinc-400 mb-4">No picture yet.</p>`}
+        <label for="company-picture-file" class="text-sm font-semibold block mb-2">${has ? 'Replace it with' : 'Choose a picture'}</label>
+        <input type="file" id="company-picture-file" accept="image/jpeg,image/png,image/webp" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm mb-2">
+        <p class="text-xs text-zinc-400 mb-4">JPEG, PNG or WebP, up to 2 MB. A wide picture fits best. Every picture is checked before it goes up, and anything inappropriate is refused.</p>
+        <p id="company-picture-status" role="status" class="hidden mb-4 p-4 rounded-2xl bg-zinc-800 text-sm text-zinc-300 text-center"></p>
+        <div class="flex gap-3">
+            ${has ? `<button onclick="companyPictureRemove('${ecoJs(companyId)}')" class="flex-1 py-3 border border-zinc-700 rounded-xl text-sm font-medium">Remove picture</button>` : `<button onclick="nqvSheetClose()" class="flex-1 py-3 border border-zinc-700 rounded-xl text-sm font-medium">Cancel</button>`}
+            <button onclick="companyPictureUpload('${ecoJs(companyId)}')" id="company-picture-go" class="flex-1 py-3 bg-white text-black font-semibold rounded-xl text-sm">Upload</button>
+        </div>`);
+}
+
+async function companyPictureUpload(companyId) {
+    if (companyPictureUpload.busy) return;
+    const input = document.getElementById('company-picture-file'), statusEl = document.getElementById('company-picture-status'), btn = document.getElementById('company-picture-go');
+    const say = msg => { if (statusEl) { statusEl.classList.remove('hidden'); statusEl.textContent = msg; } };
+    const file = input && input.files && input.files[0];
+    if (!file) return say('Choose a picture first.');
+    const kinds = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+    if (!kinds[file.type]) return say('That file is not a JPEG, PNG or WebP picture.');
+    if (file.size > COMPANY_PICTURE_MAX) return say('That picture is larger than 2 MB. Choose a smaller one.');
+    companyPictureUpload.busy = true;
+    if (btn) { btn.disabled = true; btn.textContent = 'Working...'; }
+    try {
+        say('Checking the picture...');
+        const base64 = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1]); r.onerror = reject; r.readAsDataURL(file); });
+        const review = await fetch('/api/review-submission', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await authToken()}` },
+            body: JSON.stringify({
+                projectTitle: 'Company picture', projectDescription: 'A founder uploading the picture shown on their company\'s public card.',
+                submissionDescription: 'Company picture for the public company card.', submissionLink: '',
+                attachments: [{ name: file.name, type: file.type, base64 }], projectId: '', submissionIndex: null
+            })
+        });
+        if (!review.ok) throw new Error('The picture could not be checked just now. Please try again.');
+        const verdict = await review.json();
+        if (verdict.contentFlagged) throw new Error('That picture cannot be used: ' + (verdict.contentFlagReason || 'it did not pass the content check.'));
+
+        say('Uploading...');
+        const ref = storage.ref(`adCreatives/${currentUser.uid}/company_${companyId}_${Date.now()}.${kinds[file.type]}`);
+        await ref.put(file);
+        const url = await ref.getDownloadURL();
+        await db.collection('companies').doc(companyId).update({ nqverseImage: url, nqverseImageAt: new Date().toISOString() });
+        nqvSheetClose();
+        alert('Picture saved. It appears on the company\'s card in the NQVerse within a couple of minutes.');
+    } catch (e) {
+        say(e.message || 'The picture could not be uploaded.');
+    } finally {
+        companyPictureUpload.busy = false;
+        if (btn) { btn.disabled = false; btn.textContent = 'Upload'; }
+    }
+}
+
+async function companyPictureRemove(companyId) {
+    if (!await nqConfirm('Remove this company\'s picture from its card in the NQVerse?')) return;
+    try {
+        await db.collection('companies').doc(companyId).update({ nqverseImage: firebase.firestore.FieldValue.delete(), nqverseImageAt: new Date().toISOString() });
+        nqvSheetClose();
+        alert('Picture removed. The card updates within a couple of minutes.');
+    } catch (e) { alert('Could not remove the picture: ' + e.message); }
+}
 
 /// The plans whose parts are on this board, largest first. Normally one. A
 /// board ends up with two when a new plan was added alongside an old one, or
