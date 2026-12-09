@@ -82,6 +82,20 @@ const cash = v => {
     return str.includes('%') ? 0 : dollars(str);
 };
 const clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) : s; };
+/// What a company's card says about it. The founder's own words for the card
+/// if they wrote some; otherwise the opening of the project description, ended
+/// at a sentence rather than mid-word.
+export const cardText = (blurb, description, max = 600) => {
+    const own = String(blurb == null ? '' : blurb).replace(/\s+/g, ' ').trim();
+    if (own) return clip(own, max);
+    const text = String(description == null ? '' : description).replace(/\s+/g, ' ').trim();
+    if (text.length <= max) return text;
+    const cut = text.slice(0, max);
+    const stop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '));
+    if (stop >= 120) return cut.slice(0, stop + 1);
+    const space = cut.lastIndexOf(' ', max - 4);
+    return (space >= 120 ? cut.slice(0, space) : cut.slice(0, max - 3)).replace(/[\s,;:•-]+$/, '') + '...';
+};
 /// A company's own website, as a link that is safe to put on a public card:
 /// http or https only, with https assumed when the founder typed a bare
 /// address such as www.example.com. Anything else is dropped.
@@ -226,7 +240,7 @@ export function buildSnapshot(raw, now = Date.now()) {
         ownerUid: c.ownerUid || null, createdAt: secs(c.createdAt), members: new Map(),
         // What a visitor sees when they open the company: what it is, where
         // to find it, and a picture if the founder gave one.
-        description: clip(String(c.description || '').trim(), 600), website: webLink(c.website), picture: cardPicture(c.nqverseImage),
+        description: cardText(c.cardBlurb, c.description), website: webLink(c.website), picture: cardPicture(c.nqverseImage),
         bountyCounts: { open: 0, active: 0, done: 0 }, bountyTitles: [],
         value: 0, valueFrom: '', valueAt: 0, raised: 0, followers: companyFollowers.get(c.id) || 0
     }));
@@ -571,7 +585,7 @@ async function loadRaw(db) {
     const [users, companies, holders, subprojects, sales, follows, reviews, posts] = await Promise.all([
         db.collection('users').select('username', 'fullName', 'walletAddress', 'walletHistory', 'education', 'workHistory', 'skills').get(),
         db.collection('companies').select('name', 'entityType', 'type', 'verificationStatus', 'projectStatus', 'ownerUid', 'createdAt',
-                                        'description', 'website', 'nqverseImage').get(),
+                                        'description', 'cardBlurb', 'website', 'nqverseImage').get(),
         db.collection('equityHolders').select('projectId', 'wallet', 'units').get(),
         db.collection('subprojects').where('type', 'in', ['build', 'fund'])
             .select('type', 'status', 'planNode', 'isPrivate', 'companyId', 'projectId', 'ownerUid', 'posterUid', 'posterUsername', 'posterName',
