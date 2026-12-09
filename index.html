@@ -13540,8 +13540,6 @@ async function revokeDataRoomAccess(companyId, uid) {
 async function showEditCompanyStats(companyId, company) {
     const website = await nqPrompt("Website URL:", company.website || '');
     if (website === null) return;
-    const about = await nqPrompt("What the company is, in a sentence or two.\n\nThis is shown on its card in the NQVerse:", company.description || '');
-    if (about === null) return;
     const statusStr = await nqPrompt("Project status:\n1 = Live (appears in Grow)\n2 = In Development\n3 = Inactive\n\nEnter 1, 2, or 3:", company.projectStatus === 'live' ? '1' : company.projectStatus === 'inactive' ? '3' : '2');
     if (statusStr === null) return;
     const projectStatus = statusStr.trim() === '1' ? 'live' : statusStr.trim() === '3' ? 'inactive' : 'in-development';
@@ -13549,7 +13547,6 @@ async function showEditCompanyStats(companyId, company) {
 
     db.collection("companies").doc(companyId).update({
         website: website.trim(),
-        description: about.trim().slice(0, 600),
         projectStatus,
         isActive,
         statsUpdatedAt: new Date().toISOString()
@@ -18496,6 +18493,10 @@ function showCompanyManageModal(companyId, company) {
                         <i class="fa-solid fa-users" aria-hidden="true"></i> Team
                     </button>
                 </div>
+                <button onclick="document.getElementById('company-manage-modal').remove(); companyCardSheet(window._manageModalCompanyId)"
+                        class="w-full py-3 border border-zinc-600 text-zinc-300 text-sm rounded-xl hover:bg-zinc-800">
+                    <i class="fa-solid fa-pen" aria-hidden="true"></i> NQVerse card
+                </button>
                 <button onclick="document.getElementById('company-manage-modal').remove(); githubSheet(window._manageModalCompanyId)"
                         class="w-full py-3 border border-zinc-600 text-zinc-300 text-sm rounded-xl hover:bg-zinc-800">
                     <i class="fa-brands fa-github" aria-hidden="true"></i> GitHub
@@ -20708,6 +20709,7 @@ function ecoPanelHtml(node) {
             <h2 class="text-xl font-bold pr-8">${ecoEsc(pl.name)}</h2>
             <p class="text-xs text-zinc-400 mb-3">${ecoEsc(pl.entityType || 'Project')} · ${pl.verified ? 'Verified' : 'Unverified'} · ${pl.live ? 'Live' : 'Building'}</p>
             ${ecoCompanyAbout(pl)}
+            ${currentUser && currentUser.uid === pl.ownerUid ? `<button onclick="companyCardSheet('${ecoJs(pl.id)}')" class="eco-company-edit w-full mb-3 py-2.5 rounded-xl border border-zinc-700 hover:bg-zinc-800 text-sm font-semibold"><i class="fa-solid fa-pen" aria-hidden="true"></i> Edit this card</button>` : ''}
             ${ecoFollowBtn('company', pl.id)}
             ${ecoIsMine(pl) ? `<button onclick="ecoLayerEnter('${ecoJs(pl.id)}')" class="w-full mb-3 py-2.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-black text-sm font-bold"><i class="fa-solid fa-screwdriver-wrench" aria-hidden="true"></i> Step inside — plan &amp; build</button>` : ''}
             <div class="grid grid-cols-2 gap-2 text-center mb-2">
@@ -25334,6 +25336,57 @@ function ecoCompanyAbout(pl) {
     return `${picture ? `<img src="${ecoUrl(picture)}" alt="" loading="lazy" onerror="this.remove()" class="eco-company-picture w-full max-h-48 object-cover rounded-xl mb-3">` : ''}
             ${desc ? `<p class="eco-company-desc text-sm text-zinc-300 mb-3 break-words">${ecoEsc(head)}${rest ? `<span class="hidden">${ecoEsc(rest)}</span><span>…</span> <button onclick="const more=this.previousElementSibling.previousElementSibling,dots=this.previousElementSibling;more.classList.toggle('hidden');dots.classList.toggle('hidden');this.textContent=more.classList.contains('hidden')?'more':'less'" class="text-xs text-cyan-400 hover:underline">more</button>` : ''}</p>` : ''}
             ${host ? `<a href="${ecoUrl(pl.web)}" target="_blank" rel="noopener noreferrer" class="eco-company-site block w-full text-center mb-3 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-sm font-semibold"><i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Visit ${ecoEsc(host)}</a>` : ''}`;
+}
+
+/// What a company's card in the NQVerse says: a short description and a
+/// website. Any project can have one, whatever stage it is at.
+async function companyCardSheet(companyId) {
+    if (!currentUser) { showAuthModal(); return; }
+    let company = null;
+    try { const d = await db.collection('companies').doc(companyId).get(); company = d.exists ? d.data() : null; } catch (e) { company = null; }
+    if (!company) return alert('That company could not be loaded. Please try again.');
+    if (company.ownerUid !== currentUser.uid) return alert('Only the owner can change this card.');
+    const now = String(company.cardBlurb || '').trim() || String(company.description || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+    nqvSheet(`<h2 class="text-xl font-bold mb-2 break-words">NQVerse card: ${ecoEsc(company.name || 'your company')}</h2>
+        <p class="text-sm text-zinc-300 mb-4">What people see when they open this company in the NQVerse. It can be filled in at any stage, before the company is live or verified.</p>
+        <label for="company-card-text" class="text-sm font-semibold block mb-2">What it is</label>
+        <textarea id="company-card-text" rows="6" maxlength="600" oninput="document.getElementById('company-card-count').textContent = this.value.length + ' of 600'"
+                  placeholder="A sentence or two on what this is and who it is for."
+                  class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm outline-none">${ecoEsc(now)}</textarea>
+        <p id="company-card-count" class="text-xs text-zinc-400 mb-4">${now.length} of 600</p>
+        <label for="company-card-web" class="text-sm font-semibold block mb-2">Website (optional)</label>
+        <input id="company-card-web" type="text" maxlength="300" placeholder="www.example.com" value="${ecoEsc(company.website || '')}"
+               class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm outline-none mb-4">
+        <p id="company-card-status" role="status" class="hidden mb-4 p-4 rounded-2xl bg-zinc-800 text-sm text-zinc-300 text-center"></p>
+        <div class="flex gap-3">
+            <button onclick="companyPictureSheet('${ecoJs(companyId)}')" class="flex-1 py-3 border border-zinc-700 rounded-xl text-sm font-medium">Picture</button>
+            <button onclick="companyCardSave('${ecoJs(companyId)}')" id="company-card-go" class="flex-1 py-3 bg-white text-black font-semibold rounded-xl text-sm">Save</button>
+        </div>`);
+}
+
+async function companyCardSave(companyId) {
+    if (companyCardSave.busy) return;
+    const text = document.getElementById('company-card-text'), web = document.getElementById('company-card-web'), st = document.getElementById('company-card-status');
+    if (!text || !web) return;
+    const say = m => { if (st) { st.classList.remove('hidden'); st.textContent = m; } };
+    const cardBlurb = text.value.replace(/\s+/g, ' ').trim().slice(0, 600), website = web.value.trim();
+    if (website && (/\s/.test(website) || !website.includes('.'))) return say('That website address does not look right. Use something like www.example.com.');
+    companyCardSave.busy = true; say('Saving...');
+    try {
+        await db.collection('companies').doc(companyId).update({ cardBlurb, website });
+        // Show it straight away on the card if it is the one open on the map.
+        try {
+            const sel = typeof ECO !== 'undefined' && ECO.selected;
+            if (sel && sel.kind === 'company' && sel.planet.id === companyId) {
+                if (cardBlurb) sel.planet.desc = cardBlurb;
+                sel.planet.web = website ? (/^[a-z][a-z0-9+.-]*:/i.test(website) ? website : 'https://' + website) : '';
+                document.getElementById('eco-panel').innerHTML = ecoPanelHtml(sel);
+            }
+        } catch (e) { /* the map will show it on its next refresh */ }
+        if (window._manageModalCompanyId === companyId && window._manageModalCompany) Object.assign(window._manageModalCompany, { cardBlurb, website });
+        nqvSheet(`<h2 class="text-xl font-bold mb-2">Saved</h2><p class="text-sm text-zinc-300 mb-4">The NQVerse shows the new card to everyone within a couple of minutes.</p><button onclick="nqvSheetClose()" class="w-full py-3 bg-white text-black font-semibold rounded-xl text-sm">Done</button>`);
+    } catch (e) { say('Could not save: ' + e.message); }
+    finally { companyCardSave.busy = false; }
 }
 
 /// A picture for the company's card in the NQVerse. Optional: a company with
