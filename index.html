@@ -22306,7 +22306,7 @@ function ecoLayerPanel() {
     panel.classList.remove('hidden');
 }
 
-function ecoLayerBoard() { if (ECO.layer) currentStudioProjectId = ECO.layer.id; navigateTo('studio'); }
+function ecoLayerBoard() { if (ECO.layer) currentStudioProjectId = ECO.layer.id; STUDIO_TABS.tab = 'projects'; STUDIO_TABS.chosen = true; navigateTo('studio'); }
 
 // ====================== COMMUNITY & COMPANY TOOLS ======================
 // Report and block · email settings · listing alerts · portfolio ·
@@ -24461,7 +24461,7 @@ async function pdgSave(note) {
         pdgRender();
         const st = pdgEl('pdg-state');
         if (st) st.textContent = `Saved as version ${version}` + (created ? '. A new project was created in your Studio.' : '');
-        if (created && typeof loadStudioProjectList === 'function') loadStudioProjectList();
+        if (created && typeof loadStudioProjectList === 'function') { STUDIO_TABS.tab = 'projects'; STUDIO_TABS.chosen = true; loadStudioProjectList(); }
         return true;
     } catch (e) {
         if (btn) { btn.disabled = false; btn.textContent = 'Save version'; }
@@ -24994,6 +24994,56 @@ const WORK_STAGES = {
 };
 const WORK = { items: [], ticket: 0, allDone: false };
 
+// Someone who is both a founder and a builder gets two tabs, so neither board
+// pushes the other down the page. Anyone who is only one of the two sees no
+// tabs, just their board.
+//   tab     the tab showing now
+//   chosen  set once the member (or the site, sending them to a project) has
+//           picked a tab this visit; until then the page decides
+const STUDIO_TABS = { tab: null, chosen: false };
+
+/// Does any job need the builder now: changes asked for, or due within three days?
+function workNeedsYou() {
+    const soon = Date.now() / 1000 + 3 * 86400;
+    return (WORK.items || []).some(x => x.stage === 'working' && (x.changes || (x.due && x.due <= soon)));
+}
+
+function studioTab(tab) {
+    STUDIO_TABS.tab = tab === 'work' ? 'work' : 'projects';
+    STUDIO_TABS.chosen = true;
+    try { localStorage.setItem('nqvStudioTab', STUDIO_TABS.tab); } catch (e) { /* not remembered, that is all */ }
+    studioApplyTabs();
+}
+
+/// Show the tabs if the member has both sides, and the right board under them.
+function studioApplyTabs() {
+    const bar = document.getElementById('studio-tabs'), work = document.getElementById('studio-work');
+    const mine = [document.getElementById('studio-plan'), document.getElementById('studio-grow')].filter(Boolean);
+    if (!bar || !work) return;
+    const sel = document.getElementById('studio-project-select'), projects = sel ? Math.max(0, sel.options.length - 1) : 0;
+    const items = WORK.items || [], active = items.filter(x => x.stage !== 'done').length;
+    const both = projects > 0 && items.length > 0;
+    if (!both) {
+        // One side only (or neither): no tabs, and nothing is hidden that
+        // the page would otherwise show.
+        bar.classList.add('hidden'); bar.innerHTML = '';
+        mine.forEach(el => el.classList.remove('hidden'));
+        work.classList.toggle('hidden', !work.innerHTML);
+        return;
+    }
+    if (!STUDIO_TABS.chosen) {
+        let last = null; try { last = localStorage.getItem('nqvStudioTab'); } catch (e) { last = null; }
+        STUDIO_TABS.tab = workNeedsYou() ? 'work' : (last === 'work' ? 'work' : 'projects');
+    }
+    const tab = STUDIO_TABS.tab === 'work' ? 'work' : 'projects', needs = workNeedsYou();
+    const btn = (id, label, count, dot) => `<button role="tab" id="studio-tab-${id}" aria-selected="${tab === id ? 'true' : 'false'}" onclick="studioTab('${id}')"
+        class="px-5 py-2.5 rounded-2xl text-sm font-semibold ${tab === id ? 'bg-white text-black' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}">${label} <span class="font-normal">(${ecoEsc(count)})</span>${dot ? ' <span class="inline-block w-2 h-2 rounded-full bg-amber-400" aria-hidden="true"></span><span class="sr-only"> needs your attention</span>' : ''}</button>`;
+    bar.innerHTML = btn('projects', 'My projects', projects, false) + btn('work', 'My work', active, needs && tab !== 'work');
+    bar.classList.remove('hidden');
+    work.classList.toggle('hidden', tab !== 'work');
+    mine.forEach(el => el.classList.toggle('hidden', tab !== 'projects'));
+}
+
 /// Where one posting stands for the builder looking at it.
 function workItem(id, p, me) {
     const mine = (p.bids || []).find(b => b && b.bidderUid === me) || null;
@@ -25044,7 +25094,7 @@ function studioRenderWork() {
     const sel = document.getElementById('studio-project-select'), hasOwn = !!sel && sel.options.length > 1;
     // A founder with no builder work sees nothing new. Someone with no
     // projects of their own is shown where bounties will appear.
-    if (!items.length && hasOwn) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+    if (!items.length && hasOwn) { box.classList.add('hidden'); box.innerHTML = ''; studioApplyTabs(); return; }
     box.classList.remove('hidden');
     if (!items.length) {
         box.innerHTML = `<div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
@@ -25052,6 +25102,7 @@ function studioRenderWork() {
             <p class="text-sm text-zinc-400 mt-1">Bounties you bid on and the jobs you win are tracked here: what you have bid, what is due, and what is waiting for review.</p>
             <button onclick="navigateTo('marketplace')" class="mt-3 px-4 py-2 rounded-xl bg-white text-black text-sm font-semibold hover:bg-cyan-300">Find a bounty</button>
         </div>`;
+        studioApplyTabs();
         return;
     }
     const now = Date.now() / 1000, by = stage => items.filter(x => x.stage === stage);
@@ -25109,6 +25160,7 @@ function studioRenderWork() {
                 ${all.length > shown.length ? `<button onclick="WORK.allDone = true; studioRenderWork()" class="mt-3 text-xs text-cyan-400 hover:underline">Show all ${ecoEsc(all.length)}</button>` : ''}
             </div>`;
         }).join('')}</div>`;
+    studioApplyTabs();
 }
 
 /// Open a job from the builder's board, read fresh so it shows the latest.
@@ -26804,6 +26856,9 @@ async function showsAdminRemove(postId) {
             <i class="fa-solid fa-book-open" aria-hidden="true"></i> Product development guide
         </button>
     </div>
+
+    <!-- Shown only to someone who has both projects of their own and work for others -->
+    <div id="studio-tabs" role="tablist" aria-label="Studio" class="hidden flex flex-wrap gap-2 mb-8"></div>
 
     <!-- ===== YOUR WORK: bounties you have bid on and jobs you are building ===== -->
     <div id="studio-work" class="hidden mb-12"></div>
