@@ -17541,6 +17541,7 @@ async function loadStudioProjectList() {
     } catch(e) {
         console.error('loadStudioProjectList:', e.message);
     }
+    studioLoadWork();           // the builder's side: bids placed and jobs in hand
 }
 
 // (Loading and drawing the plan now lives in STUDIO PIPELINE, further down.)
@@ -24981,6 +24982,144 @@ async function companyPictureRemove(companyId) {
     } catch (e) { alert('Could not remove the picture: ' + e.message); }
 }
 
+// ── Studio: the builder's side ───────────────────────────────────────────
+// Studio began as the founder's board. A builder working on several bounties
+// needs the same thing from the other side: every bid they have out and every
+// job they have in hand, in one place, with what each one needs next.
+const WORK_STAGES = {
+    working: { label: 'Working on',         hint: 'Won. Build it and submit' },
+    review:  { label: 'Waiting for review', hint: 'Submitted to the founder' },
+    bid:     { label: 'Bids placed',        hint: 'Waiting for the founder to choose' },
+    done:    { label: 'Done',               hint: 'Finished jobs' }
+};
+const WORK = { items: [], ticket: 0, allDone: false };
+
+/// Where one posting stands for the builder looking at it.
+function workItem(id, p, me) {
+    const mine = (p.bids || []).find(b => b && b.bidderUid === me) || null;
+    const won = p.acceptedBidderUid === me;
+    if (!won) {
+        if (!mine || p.acceptedBidderUid || (p.status && p.status !== 'open') || p.bidsOpen === false) return null;
+        return { id, p, stage: 'bid', mine, at: nqvSecs(mine.timestamp || mine.createdAt) };
+    }
+    const subs = Array.isArray(p.submissions) ? p.submissions : [], last = subs[subs.length - 1] || null;
+    if (p.status === 'completed' || p.status === 'refunded') return { id, p, stage: 'done', last, at: nqvSecs(p.completedAt || p.refundedAt || p.acceptedAt) };
+    if (p.status !== 'in-progress') return null;
+    const waiting = !!last && (last.status === 'pending' || last.status === 'submitted');
+    return { id, p, stage: waiting ? 'review' : 'working', last, changes: !!last && last.status === 'changes-requested', due: bountyDueTs(p), at: nqvSecs(waiting ? last.submittedAt : p.acceptedAt) };
+}
+
+async function studioLoadWork() {
+    const box = document.getElementById('studio-work');
+    if (!box) return;
+    if (!currentUser) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+    const ticket = ++WORK.ticket, me = currentUser.uid;
+    try {
+        const [won, open] = await Promise.all([
+            db.collection('subprojects').where('acceptedBidderUid', '==', me).get(),
+            db.collection('subprojects').where('bidsOpen', '==', true).get().catch(() => ({ docs: [] }))
+        ]);
+        if (ticket !== WORK.ticket) return;
+        const seen = new Set(), items = [];
+        [...won.docs, ...open.docs].forEach(d => {
+            if (seen.has(d.id)) return;
+            seen.add(d.id);
+            const p = d.data();
+            if (p.planNode === true) return;            // a founder's own plan part, not a posting
+            const it = workItem(d.id, p, me);
+            if (it) items.push(it);
+        });
+        WORK.items = items;
+    } catch (e) {
+        console.warn('Could not load your work:', e.message);
+        WORK.items = [];
+    }
+    studioRenderWork();
+}
+
+function studioRenderWork() {
+    const box = document.getElementById('studio-work');
+    if (!box) return;
+    const items = WORK.items || [];
+    const sel = document.getElementById('studio-project-select'), hasOwn = !!sel && sel.options.length > 1;
+    // A founder with no builder work sees nothing new. Someone with no
+    // projects of their own is shown where bounties will appear.
+    if (!items.length && hasOwn) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+    box.classList.remove('hidden');
+    if (!items.length) {
+        box.innerHTML = `<div class="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
+            <p class="text-sm font-semibold">Your work</p>
+            <p class="text-sm text-zinc-400 mt-1">Bounties you bid on and the jobs you win are tracked here: what you have bid, what is due, and what is waiting for review.</p>
+            <button onclick="navigateTo('marketplace')" class="mt-3 px-4 py-2 rounded-xl bg-white text-black text-sm font-semibold hover:bg-cyan-300">Find a bounty</button>
+        </div>`;
+        return;
+    }
+    const now = Date.now() / 1000, by = stage => items.filter(x => x.stage === stage);
+    const order = { working: (a, b) => (a.due || 1e12) - (b.due || 1e12), review: (a, b) => b.at - a.at, bid: (a, b) => b.at - a.at, done: (a, b) => b.at - a.at };
+    const pay = p => (p.acceptedBid && p.acceptedBid.amount) || p.compensation || '';
+    const who = p => p.posterUsername || p.posterName || 'the founder';
+    const open = (id, label, main) => `<button onclick="studioWorkOpen('${ecoJs(id)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold ${main ? 'bg-white text-black hover:bg-cyan-300' : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'}">${label}</button>`;
+    const card = it => {
+        const p = it.p;
+        let lines = '', actions = '';
+        if (it.stage === 'working') {
+            const late = it.due && now > it.due, days = it.due ? Math.ceil((it.due - now) / 86400) : null;
+            lines = `${it.due ? `<p class="text-[11px] mt-1.5 ${late ? 'text-amber-300' : 'text-zinc-400'}">Due ${extDate(it.due)}${late ? ' (passed)' : days <= 1 ? ' (within a day)' : ` (${ecoEsc(days)} days left)`}</p>` : ''}
+                ${it.changes ? `<p class="text-[11px] text-amber-300 mt-1.5">The founder asked for changes. Submit again.</p>` : ''}
+                ${extPending(p) ? `<p class="text-[11px] text-zinc-400 mt-1.5">You asked for more time. Waiting for an answer.</p>` : ''}`;
+            actions = open(it.id, it.changes ? 'Open and resubmit' : 'Open and submit', true);
+        } else if (it.stage === 'review') {
+            lines = `<p class="text-[11px] text-emerald-400 mt-1.5">Submitted${it.at ? ' ' + extDate(it.at) : ''}. Waiting for @${ecoEsc(who(p))} to review.</p>`;
+            actions = open(it.id, 'Open job');
+        } else if (it.stage === 'bid') {
+            const n = (p.bids || []).length;
+            lines = `<p class="text-[11px] text-zinc-400 mt-1.5">Your bid: ${ecoEsc(it.mine.amount || '')}${it.mine.timeframe ? ' · ' + ecoEsc(timeframeLabel(it.mine.timeframe)) : ''}</p>
+                <p class="text-[11px] text-zinc-400 mt-1.5">${ecoEsc(n)} bid${n === 1 ? '' : 's'} so far${it.mine.bondNQV8 ? ' · ' + ecoEsc(Number(it.mine.bondNQV8).toLocaleString()) + ' NQV8 bond locked' : ''}</p>`;
+            actions = `<button onclick="openMarketplacePosting('${ecoJs(it.id)}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-zinc-800 text-zinc-300 hover:bg-zinc-700">View posting</button>`;
+        } else {
+            const refunded = p.status === 'refunded', reviewed = (p.reviews || []).some(r => r && r.reviewerUid === currentUser.uid);
+            lines = `<p class="text-[11px] mt-1.5 ${refunded ? 'text-amber-300' : 'text-emerald-400'}">${refunded ? 'Refunded to the founder' : 'Completed and paid'}${it.at ? ' ' + extDate(it.at) : ''}</p>`;
+            actions = (!refunded && !reviewed ? `<button onclick="showReviewModal('${ecoJs(it.id)}', '${ecoJs(p.title || '')}')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white text-black hover:bg-cyan-300">Leave your review</button>` : '') + open(it.id, 'Open job');
+        }
+        return `<div class="studio-work-card bg-zinc-900 border border-zinc-800 hover:border-zinc-600 rounded-2xl p-3" data-id="${ecoEsc(it.id)}" data-stage="${ecoEsc(it.stage)}">
+            <p class="text-sm font-semibold leading-snug break-words">${ecoEsc(p.title || 'Untitled')}</p>
+            <p class="text-[11px] text-zinc-400 mt-1.5 break-words">@${ecoEsc(who(p))}${pay(p) ? ' · ' + ecoEsc(pay(p)) : ''}</p>
+            ${p.disputeFiled && !p.disputeResolved ? `<p class="text-[11px] text-red-300 mt-1.5">In dispute</p>` : ''}
+            ${lines}
+            <div class="flex flex-wrap gap-2 mt-3">${actions}</div>
+        </div>`;
+    };
+    const counts = Object.keys(WORK_STAGES).map(s => by(s).length);
+    box.innerHTML = `<div class="flex flex-wrap items-end justify-between gap-3 mb-4">
+            <div class="min-w-0">
+                <h2 class="text-2xl font-bold">Your work</h2>
+                <p class="text-sm text-zinc-400">Bounties you have bid on and the jobs you are building for other founders.</p>
+            </div>
+            <p class="text-xs text-zinc-400">${ecoEsc(counts[0])} to build · ${ecoEsc(counts[1])} waiting for review · ${ecoEsc(counts[2])} bid${counts[2] === 1 ? '' : 's'} out</p>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-start">${Object.keys(WORK_STAGES).map(stage => {
+            const all = by(stage).sort(order[stage]), shown = stage === 'done' && !WORK.allDone ? all.slice(0, 5) : all;
+            return `<div class="studio-work-col bg-zinc-900/60 border border-zinc-800 rounded-2xl p-3 min-w-0" data-stage="${ecoEsc(stage)}">
+                <div class="flex items-center justify-between mb-1">
+                    <p class="text-sm font-semibold">${ecoEsc(WORK_STAGES[stage].label)}</p>
+                    <span class="studio-work-count text-xs text-zinc-500">${ecoEsc(all.length)}</span>
+                </div>
+                <p class="text-[11px] text-zinc-500 mb-3">${ecoEsc(WORK_STAGES[stage].hint)}</p>
+                <div class="space-y-3">${shown.map(card).join('') || '<p class="text-xs text-zinc-500">Nothing here.</p>'}</div>
+                ${all.length > shown.length ? `<button onclick="WORK.allDone = true; studioRenderWork()" class="mt-3 text-xs text-cyan-400 hover:underline">Show all ${ecoEsc(all.length)}</button>` : ''}
+            </div>`;
+        }).join('')}</div>`;
+}
+
+/// Open a job from the builder's board, read fresh so it shows the latest.
+async function studioWorkOpen(id) {
+    try {
+        const d = await db.collection('subprojects').doc(id).get();
+        if (!d.exists) return alert('That posting no longer exists.');
+        showProjectDetail(id, d.data());
+    } catch (e) { alert('Could not open that job: ' + e.message); }
+}
+
 /// The plans whose parts are on this board, largest first. Normally one. A
 /// board ends up with two when a new plan was added alongside an old one, or
 /// when an old plan was put back after being replaced.
@@ -26665,6 +26804,9 @@ async function showsAdminRemove(postId) {
             <i class="fa-solid fa-book-open" aria-hidden="true"></i> Product development guide
         </button>
     </div>
+
+    <!-- ===== YOUR WORK: bounties you have bid on and jobs you are building ===== -->
+    <div id="studio-work" class="hidden mb-12"></div>
 
     <!-- ===== PLAN TAB ===== -->
     <div id="studio-plan" class="studio-tab-content">
