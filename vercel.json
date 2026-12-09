@@ -219,6 +219,10 @@
             "dest": "/api/estimate-timeframe.js"
         },
         {
+            "src": "/api/delivery",
+            "dest": "/api/delivery.js"
+        },
+        {
             "src": "/api/mailbox",
             "dest": "/api/mailbox.js"
         },
