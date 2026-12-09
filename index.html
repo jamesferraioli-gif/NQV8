@@ -9499,6 +9499,36 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
     //      poster can no longer reclaim the funds after work was delivered.
     // Until this is called the escrow stays Active and a poster (or the
     // auto-refund cron) can refund delivered work out from under the builder.
+    /// Before anything is submitted: can this delivery be recorded on-chain
+    /// from the wallet that is connected? Work used to be saved first and the
+    /// wallet asked afterwards, so backing out at the wallet (or having the
+    /// wrong one connected) still sent the work to the founder. Now nothing
+    /// is saved unless the wallet step can go ahead.
+    ///   { ok: true, needsWallet }   go on; needsWallet says a wallet prompt follows
+    ///   { ok: false, message, connect }   stop, and say why
+    async function escrowSubmitReady(projectId) {
+        const short = a => a.slice(0, 6) + '...' + a.slice(-4);
+        let escrow;
+        try {
+            const { contract, escrowId } = await escrowLookup(projectId, new ethers.providers.JsonRpcProvider(ARBITRUM_RPC));
+            // Equity-only bounties and funding requests hold no USDC escrow.
+            if (!escrowId || /^0x0+$/.test(escrowId)) return { ok: true, needsWallet: false };
+            escrow = await contract.escrows(escrowId);
+        } catch (err) {
+            console.warn('escrowSubmitReady failed:', err.message);
+            return { ok: false, message: 'This bounty\'s escrow could not be checked just now, so nothing has been submitted.\n\nPlease try again in a moment.' };
+        }
+        // 0 = Active. Anything else is already recorded on-chain (a resubmission).
+        if (escrow.status !== 0) return { ok: true, needsWallet: false };
+        if (!connectedAddress || !signer) {
+            return { ok: false, connect: true, message: `Connect your wallet before you submit.\n\nThis bounty pays ${short(escrow.worker)}, so that is the wallet to connect. Nothing has been submitted.` };
+        }
+        if (escrow.worker.toLowerCase() !== connectedAddress.toLowerCase()) {
+            return { ok: false, message: `This bounty pays ${short(escrow.worker)}, but the wallet connected is ${short(connectedAddress)}.\n\nSwitch to ${short(escrow.worker)} in your wallet app, then submit again. Nothing has been submitted.` };
+        }
+        return { ok: true, needsWallet: true };
+    }
+
     async function armEscrowSubmission(projectId) {
         try {
             if (!connectedAddress || !signer) {
@@ -9549,13 +9579,26 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
     const link = document.getElementById('submit-link').value.trim();
     const filesInput = document.getElementById('submit-files');
 
-    if (!desc) return alert("Please provide a description or agreement text");
+    if (!desc) { _submitWorkInProgress = false; return alert("Please provide a description or agreement text"); }
     if (tooShort(desc, 'Submission description')) { _submitWorkInProgress = false; return; }
 
     const reviewBtn = document.querySelector('#submit-work-modal button[onclick="submitWork()"]');
     if (reviewBtn) { reviewBtn.textContent = 'Scanning files...'; reviewBtn.disabled = true; }
 
     try {
+        // ── Wallet first ──────────────────────────────────────────────
+        // Checked before the scan, the upload and the save, so a builder
+        // with no wallet or the wrong one is told now and nothing goes out.
+        if (reviewBtn) reviewBtn.textContent = 'Checking your wallet...';
+        const ready = await escrowSubmitReady(currentSubmitProjectId);
+        if (!ready.ok) {
+            if (reviewBtn) { reviewBtn.textContent = 'Submit'; reviewBtn.disabled = false; }
+            alert(ready.message);
+            if (ready.connect) connectWallet();
+            return;
+        }
+        if (reviewBtn) reviewBtn.textContent = 'Scanning files...';
+
         // ── File type validation ──────────────────────────────────────
         const BLOCKED_EXTENSIONS = ['exe','bat','cmd','msi','dmg','app','vbs','ps1','jar','apk','ipa','deb','rpm','bin','run','php','asp','aspx','jsp','cgi','pl','scr','pif','com','reg','inf','lnk','svg','svgz'];
 
@@ -9692,16 +9735,51 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
             submittedAt: new Date()
         };
 
-        await projectRef.update({
-            submissions: firebase.firestore.FieldValue.arrayUnion(submission),
-            status: 'in-progress'
-        });
+        // ── Record the delivery on-chain, then save it ────────────────
+        // The wallet comes first: if the builder backs out there, or the
+        // transaction fails, nothing has been sent to the founder. Only once
+        // the chain has the delivery is the work saved and the founder told.
+        let _armed = { ok: true };
+        if (ready.needsWallet) {
+            _armed = await armEscrowSubmission(currentSubmitProjectId);
+            if (!_armed.ok) {
+                if (reviewBtn) { reviewBtn.textContent = 'Submit'; reviewBtn.disabled = false; }
+                const why = String(_armed.reason || '');
+                alert(_armed.reason === 'wrong-wallet'
+                    ? 'Nothing has been submitted.\n\nThis bounty pays ' + _armed.expected.slice(0, 6) + '...' + _armed.expected.slice(-4) + ', not the wallet you have connected. Switch to that wallet and submit again.'
+                    : _armed.reason === 'wallet'
+                    ? 'Nothing has been submitted.\n\nConnect your wallet, then submit again.'
+                    : /user rejected|denied|cancel/i.test(why)
+                    ? 'You cancelled in your wallet, so nothing has been submitted.\n\nYour text is still here. Submit again when you are ready.'
+                    : 'Nothing has been submitted, because the delivery could not be recorded on-chain.\n\n' + why + '\n\nYour text is still here. Submit again when you are ready.');
+                return;
+            }
+        }
 
-        // ── Tell the poster straight away ─────────────────────────────
-        // The work is saved, so the poster hears about it now. This used to
-        // wait until after the on-chain step below; if that step stalled in
-        // the wallet or its record could not be written, the poster was never
-        // told there was anything to review.
+        // The chain has it; now the record of what was delivered. Tried a few
+        // times, because an escrow recorded as delivered with nothing for the
+        // founder to look at is the one outcome this order could cause.
+        let savedOk = false, saveError = '';
+        for (let attempt = 0; attempt < 3 && !savedOk; attempt++) {
+            try {
+                await projectRef.update({
+                    submissions: firebase.firestore.FieldValue.arrayUnion(submission),
+                    status: 'in-progress'
+                });
+                savedOk = true;
+            } catch (e) {
+                saveError = e.message;
+                await new Promise(r => setTimeout(r, 1200));
+            }
+        }
+        if (!savedOk) {
+            if (reviewBtn) { reviewBtn.textContent = 'Submit'; reviewBtn.disabled = false; }
+            alert('Your delivery is recorded on-chain, but its details could not be saved: ' + saveError
+                + '\n\nDo not close this window. Click Submit again to save them. You will not be asked for your wallet a second time.');
+            return;
+        }
+
+        // ── Tell the poster ───────────────────────────────────────────
         try {
             notifyWorkSubmitted(project).catch(e => console.warn('work-submitted email failed:', e.message));
             await createNotification(
@@ -9712,26 +9790,8 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
             );
         } catch (e) { console.warn('could not notify the poster:', e.message); }
 
-        // ── Record the delivery on-chain ──────────────────────────────
-        // Firestore first, chain second: if this call fails the submission is
-        // still saved. The reverse order could arm an escrow with no record of
-        // what was delivered.
-        const _armed = await armEscrowSubmission(currentSubmitProjectId);
-        if (!_armed.ok) {
-            // A note for the record only. The chain is what counts, so failing
-            // to write the note must not fail the submission.
-            await projectRef.update({ escrowArmFailed: true, escrowArmError: _armed.reason || 'unknown' }).catch(e => console.warn('could not note the on-chain failure:', e.message));
-            if (_armed.reason === 'wrong-wallet') {
-                alert('Your work was submitted, but the delivery could not be recorded on-chain.\n\n'
-                    + 'This bounty\'s escrow is held against ' + _armed.expected.slice(0, 6) + '…' + _armed.expected.slice(-4)
-                    + ', not the wallet you have connected. Reconnect that wallet and submit again, '
-                    + 'or the poster can still refund the escrow after the deadline.');
-            } else {
-                alert('Your work was submitted, but the delivery could not be recorded on-chain.\n\n'
-                    + 'Until it is, the poster can still refund the escrow after the deadline. '
-                    + 'Reconnect your wallet and submit again to protect the payment.');
-            }
-        } else if (_armed.txHash) {
+        // A note for the record only. The chain is what counts.
+        if (_armed.txHash) {
             await projectRef.update({
                 escrowSubmittedOnChain: true,
                 escrowSubmitTxHash:     _armed.txHash,
