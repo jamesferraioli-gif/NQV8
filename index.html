@@ -13540,6 +13540,8 @@ async function revokeDataRoomAccess(companyId, uid) {
 async function showEditCompanyStats(companyId, company) {
     const website = await nqPrompt("Website URL:", company.website || '');
     if (website === null) return;
+    const about = await nqPrompt("What the company is, in a sentence or two.\n\nThis is shown on its card in the NQVerse:", company.description || '');
+    if (about === null) return;
     const statusStr = await nqPrompt("Project status:\n1 = Live (appears in Grow)\n2 = In Development\n3 = Inactive\n\nEnter 1, 2, or 3:", company.projectStatus === 'live' ? '1' : company.projectStatus === 'inactive' ? '3' : '2');
     if (statusStr === null) return;
     const projectStatus = statusStr.trim() === '1' ? 'live' : statusStr.trim() === '3' ? 'inactive' : 'in-development';
@@ -13547,6 +13549,7 @@ async function showEditCompanyStats(companyId, company) {
 
     db.collection("companies").doc(companyId).update({
         website: website.trim(),
+        description: about.trim().slice(0, 600),
         projectStatus,
         isActive,
         statsUpdatedAt: new Date().toISOString()
