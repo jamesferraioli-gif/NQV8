@@ -1011,9 +1011,11 @@
 
     <!-- SUBMIT WORK / FUNDING MODAL (handles both deliverables and funding) -->
     <div id="submit-work-modal" class="hidden fixed inset-0 bg-black/95 flex items-center justify-center z-[99999]">
-        <div class="bg-zinc-900 w-full max-w-lg mx-4 rounded-3xl p-4 md:p-8">
+        <div class="bg-zinc-900 w-full max-w-lg mx-4 rounded-3xl p-4 md:p-8 max-h-[90vh] overflow-y-auto">
             <h2 id="submit-modal-title" class="text-3xl font-bold mb-2"></h2>
             <p id="submit-modal-subtitle" class="text-zinc-400 mb-6"></p>
+
+            <div id="submit-checklist" class="hidden mb-6"></div>
 
             <textarea aria-label="Describe your submission" id="submit-desc" placeholder="Describe your submission..." 
                       class="w-full bg-zinc-800 border border-zinc-700 rounded-3xl px-6 py-5 outline-none mb-6" rows="4"></textarea>
@@ -9433,6 +9435,270 @@ function hideEditPostingModal() {
         let currentSubmitProjectType = null;
         let currentRevisionIndex = null;   // for resubmissions
 
+        // ══════════════ CHECKLIST DELIVERY ══════════════
+        // A posting made from a plan part carries a DONE WHEN list. The builder
+        // answers it line by line, Claude reads the files against it, and the
+        // founder marks each line met or not yet. The record of what was handed
+        // over is written by /api/delivery, where neither side can alter it.
+        const DELIVERY = { project: null, draft: {}, got: {}, marks: {}, loading: {} };
+
+        /// Keep in step with criteriaFor() in api/_delivery.js.
+        function deliveryCriteria(project) {
+            let lines = Array.isArray(project && project.doneWhen) && project.doneWhen.length ? project.doneWhen : null;
+            if (!lines) {
+                lines = [];
+                const text = String((project && project.description) || '').replace(/\r\n/g, '\n');
+                const at = text.search(/(^|\n)DONE WHEN\n/);
+                if (at >= 0) {
+                    const body = text.slice(text.indexOf('DONE WHEN\n', at) + 10).split('\n');
+                    for (const raw of body) {
+                        const line = raw.trim();
+                        if (!line) { if (lines.length) break; continue; }
+                        if (!/^[-*•]\s+/.test(line)) break;
+                        lines.push(line.replace(/^[-*•]\s+/, ''));
+                    }
+                }
+            }
+            return lines.map(x => String(x).trim().slice(0, 500)).filter(Boolean).slice(0, 20);
+        }
+
+        function deliveryFormHtml(criteria, draft) {
+            const d = Array.isArray(draft) ? draft : [];
+            return `
+                <p class="text-sm font-medium mb-2">Done when</p>
+                <p class="text-xs text-zinc-500 mb-3">For each line, say where the founder can see it is met: a file, a page, a command to run. A link is optional.</p>
+                <div class="space-y-3">
+                ${criteria.map((c, i) => `
+                    <div class="bg-zinc-800 border border-zinc-700 rounded-2xl p-4">
+                        <p class="text-sm text-zinc-300">${i + 1}. ${ecoEsc(c)}</p>
+                        <textarea aria-label="How line ${i + 1} is met" id="delivery-note-${i}" rows="2" maxlength="1500" placeholder="How this is met"
+                                  class="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-4 py-3 outline-none text-sm mt-3">${ecoEsc((d[i] && d[i].note) || '')}</textarea>
+                        <input aria-label="Link for line ${i + 1} (optional)" id="delivery-link-${i}" type="text" maxlength="500" placeholder="Link (optional)" value="${ecoEsc((d[i] && d[i].link) || '')}"
+                               class="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-4 py-2 outline-none text-sm mt-2">
+                    </div>`).join('')}
+                </div>`;
+        }
+        function deliveryFormRead(count) {
+            const out = [];
+            for (let i = 0; i < count; i++) {
+                const n = document.getElementById('delivery-note-' + i), l = document.getElementById('delivery-link-' + i);
+                out.push({ note: n ? n.value.trim() : '', link: l ? l.value.trim() : '' });
+            }
+            return out;
+        }
+
+        async function deliveryHash(buffer) {
+            const sum = await crypto.subtle.digest('SHA-256', buffer);
+            return Array.from(new Uint8Array(sum)).map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+
+        const DELIVERY_TEXT = new Set(['js','mjs','cjs','ts','jsx','tsx','py','sol','rb','go','rs','java','cpp','c','h','cs','php','swift','kt','html','css','scss','sh','sql','json','yaml','yml','toml','md','txt','csv','xml','env','prisma','graphql','vue','svelte','dockerfile','gitignore','cfg','ini']);
+        const DELIVERY_SKIP = /(^|\/)(node_modules|\.git|dist|build|out|\.next|\.cache|vendor|coverage|__pycache__|\.venv|venv|target)\//i;
+        const DELIVERY_SKIP_FILE = /(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|\.min\.(js|css)|\.map)$/i;
+        function deliveryReadable(path, size) {
+            const base = path.split('/').pop().toLowerCase(), ext = base.includes('.') ? base.split('.').pop() : base;
+            return size > 0 && size <= 200000 && DELIVERY_TEXT.has(ext) && !DELIVERY_SKIP.test(path) && !DELIVERY_SKIP_FILE.test(path);
+        }
+
+        /// The paths inside a zip, and the text of the files worth reading.
+        /// `room` is how many characters may still be read; it is counted down.
+        async function deliveryZipRead(name, buffer, room) {
+            const bytes = new Uint8Array(buffer), view = new DataView(buffer), dec = new TextDecoder();
+            const tree = [], texts = [];
+            let end = -1;
+            for (let i = bytes.length - 22; i >= 0 && i >= bytes.length - 66000; i--) if (view.getUint32(i, true) === 0x06054b50) { end = i; break; }
+            if (end < 0) return { tree, texts };
+            const count = view.getUint16(end + 10, true);
+            let at = view.getUint32(end + 16, true);
+            const entries = [];
+            for (let i = 0; i < count && at + 46 <= bytes.length && entries.length < 5000; i++) {
+                if (view.getUint32(at, true) !== 0x02014b50) break;
+                const nameLen = view.getUint16(at + 28, true), extraLen = view.getUint16(at + 30, true), commentLen = view.getUint16(at + 32, true);
+                const path = dec.decode(bytes.subarray(at + 46, at + 46 + nameLen));
+                if (!path.endsWith('/')) entries.push({ path, method: view.getUint16(at + 10, true), packed: view.getUint32(at + 20, true), size: view.getUint32(at + 24, true), offset: view.getUint32(at + 42, true) });
+                at += 46 + nameLen + extraLen + commentLen;
+            }
+            for (const e of entries) if (!DELIVERY_SKIP.test(e.path) && tree.length < 600) tree.push(name + '/' + e.path);
+            // The files nearest the top of the project first: they say the most.
+            const want = entries.filter(e => deliveryReadable(e.path, e.size)).sort((a, b) => a.path.split('/').length - b.path.split('/').length || a.size - b.size);
+            for (const e of want) {
+                if (room.left <= 0) break;
+                try {
+                    if (e.offset + 30 > bytes.length) continue;
+                    const start = e.offset + 30 + view.getUint16(e.offset + 26, true) + view.getUint16(e.offset + 28, true);
+                    const packed = bytes.subarray(start, start + e.packed);
+                    let text;
+                    if (e.method === 0) text = dec.decode(packed);
+                    else if (e.method === 8 && typeof DecompressionStream !== 'undefined') {
+                        const reader = new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+                        const parts = []; let total = 0;
+                        for (;;) {
+                            const { done, value } = await reader.read();
+                            if (done) break;
+                            total += value.length;
+                            if (total > 400000) { try { await reader.cancel(); } catch (x) { /* already closed */ } break; }
+                            parts.push(value);
+                        }
+                        const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0;
+                        for (const p of parts) { all.set(p, o); o += p.length; }
+                        text = dec.decode(all);
+                    } else continue;
+                    text = text.slice(0, Math.min(30000, room.left));
+                    if (!text.trim()) continue;
+                    room.left -= text.length;
+                    texts.push({ name: name + '/' + e.path, text });
+                } catch (x) { /* one unreadable file does not stop the rest */ }
+            }
+            return { tree, texts };
+        }
+
+        /// Fingerprint every file, and read what can be read as text.
+        async function deliveryGather(fileList) {
+            const files = [], texts = [], tree = [], room = { left: 120000 }, byFile = new Map();
+            for (const file of Array.from(fileList).slice(0, 40)) {
+                const buffer = await file.arrayBuffer();
+                const sha256 = await deliveryHash(buffer);
+                files.push({ name: file.name, size: file.size, type: file.type || '', sha256 });
+                byFile.set(file, sha256);
+                const ext = file.name.split('.').pop().toLowerCase();
+                if (ext === 'zip') {
+                    try { const z = await deliveryZipRead(file.name, buffer, room); tree.push(...z.tree); texts.push(...z.texts); }
+                    catch (e) { console.warn('could not open', file.name, e.message); }
+                } else if (deliveryReadable(file.name, file.size) && room.left > 0) {
+                    const text = new TextDecoder().decode(buffer).slice(0, Math.min(30000, room.left));
+                    room.left -= text.length;
+                    texts.push({ name: file.name, text });
+                }
+            }
+            return { files, texts, tree: tree.slice(0, 600), byFile };
+        }
+
+        async function deliveryCall(body) {
+            const res = await fetch('/api/delivery', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await authToken()}` },
+                body: JSON.stringify(body)
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || 'The delivery could not be processed.');
+            return data;
+        }
+
+        const DELIVERY_VERDICT = {
+            confirmed:     { label: 'Shown by the files',  cls: 'text-emerald-400' },
+            not_confirmed: { label: 'Not shown',           cls: 'text-red-400' },
+            cannot_check:  { label: 'Needs checking by hand', cls: 'text-amber-400' }
+        };
+        function deliveryVerdictText(criteria, checks, summary) {
+            const n = checks.filter(c => c.verdict === 'confirmed').length;
+            return `Claude checked your files against the checklist\n\n${summary ? summary + '\n\n' : ''}`
+                + criteria.map((c, i) => `${i + 1}. ${(DELIVERY_VERDICT[checks[i].verdict] || DELIVERY_VERDICT.cannot_check).label.toUpperCase()}\n${c}\n${checks[i].reason}`).join('\n\n')
+                + `\n\n${n} of ${criteria.length} lines are shown by the files. The founder sees this same list and decides each line.\n\nClick Continue to submit, or Cancel to go back and add to it.`;
+        }
+
+        // ── showing a delivery on the job ────────────────────────────────
+        function deliveryBox(sub) {
+            const id = String(sub.deliveryId || '');
+            if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) return '';
+            return `<div class="delivery-box mt-4" data-delivery="${id}">${DELIVERY.got[id] ? deliveryHtml(id) : '<p class="text-zinc-500 text-sm">Loading the checklist...</p>'}</div>`;
+        }
+        function deliveryLoadAll() {
+            document.querySelectorAll('.delivery-box[data-delivery]').forEach(box => {
+                const id = box.dataset.delivery;
+                if (DELIVERY.got[id] || DELIVERY.loading[id]) return;
+                DELIVERY.loading[id] = true;
+                deliveryCall({ action: 'get', deliveryId: id }).then(r => {
+                    DELIVERY.got[id] = r.delivery;
+                    const lines = (r.delivery.review && r.delivery.review.lines) || [];
+                    DELIVERY.marks[id] = r.delivery.criteria.map((_, i) => ({ pass: lines[i] ? lines[i].pass : null, note: (lines[i] && lines[i].note) || '' }));
+                    deliveryPaint(id);
+                }).catch(e => {
+                    document.querySelectorAll(`.delivery-box[data-delivery="${id}"]`).forEach(b => { b.innerHTML = `<p class="text-zinc-500 text-sm">The checklist could not be loaded. ${ecoEsc(e.message)}</p>`; });
+                }).finally(() => { delete DELIVERY.loading[id]; });
+            });
+        }
+        function deliveryPaint(id) {
+            document.querySelectorAll(`.delivery-box[data-delivery="${id}"]`).forEach(b => { b.innerHTML = deliveryHtml(id); });
+        }
+        /// Whether the person looking can still mark this delivery.
+        function deliveryCanMark(id) {
+            const d = DELIVERY.got[id];
+            if (!d || !currentUser || d.posterUid !== currentUser.uid || !currentProject) return false;
+            const subs = currentProject.submissions || [], last = subs[subs.length - 1];
+            return !!last && last.deliveryId === id && last.status !== 'accepted';
+        }
+        function deliveryHtml(id) {
+            const d = DELIVERY.got[id], marks = DELIVERY.marks[id] || [], can = deliveryCanMark(id);
+            const size = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' bytes';
+            const met = marks.filter(m => m.pass === true).length;
+            return `
+                <div class="flex justify-between items-start gap-2 flex-wrap">
+                    <p class="text-sm font-medium">Checklist, delivery ${Number(d.number) || 1}</p>
+                    <p class="text-xs text-zinc-500">${met} of ${d.criteria.length} marked met by the founder</p>
+                </div>
+                ${d.checks ? (d.claudeSummary ? `<p class="text-xs text-zinc-400 mt-2">Claude: ${ecoEsc(d.claudeSummary)}</p>` : '') : '<p class="text-xs text-zinc-500 mt-2">Claude did not check this delivery.</p>'}
+                <div class="space-y-3 mt-3">
+                ${d.criteria.map((c, i) => {
+                    const line = d.lines[i] || {}, chk = d.checks && d.checks[i], v = chk && (DELIVERY_VERDICT[chk.verdict] || DELIVERY_VERDICT.cannot_check), m = marks[i] || { pass: null, note: '' };
+                    return `
+                    <div class="bg-zinc-900/60 border ${m.pass === true ? 'border-emerald-500/30' : m.pass === false ? 'border-red-500/30' : 'border-zinc-700'} rounded-2xl p-4">
+                        <p class="text-sm font-medium">${i + 1}. ${ecoEsc(c)}</p>
+                        <p class="text-sm text-zinc-300 mt-2 whitespace-pre-wrap">${line.note ? ecoEsc(line.note) : '<span class="text-zinc-500">The builder said nothing for this line.</span>'}</p>
+                        ${line.link ? `<p class="text-cyan-400 text-xs mt-1 break-all"><a href="${ecoUrl(line.link)}" target="_blank" rel="noopener" class="hover:underline">${ecoEsc(line.link)}</a></p>` : ''}
+                        ${v ? `<p class="text-xs mt-2 ${v.cls}">Claude: ${v.label}. <span class="text-zinc-400">${ecoEsc(chk.reason)}</span></p>` : ''}
+                        ${can ? `
+                        <div class="flex gap-2 mt-3">
+                            <button onclick="deliveryMark('${id}', ${i}, true)" class="px-4 py-2 rounded-xl text-sm font-medium ${m.pass === true ? 'bg-emerald-500 text-black' : 'bg-zinc-700 hover:bg-zinc-600 text-white'}">Met</button>
+                            <button onclick="deliveryMark('${id}', ${i}, false)" class="px-4 py-2 rounded-xl text-sm font-medium ${m.pass === false ? 'bg-red-500 text-white' : 'bg-zinc-700 hover:bg-zinc-600 text-white'}">Not yet</button>
+                        </div>
+                        ${m.pass === false ? `<input aria-label="What is missing on line ${i + 1}" type="text" maxlength="600" placeholder="What is missing" value="${ecoEsc(m.note)}" onchange="deliveryNote('${id}', ${i}, this.value)"
+                               class="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-4 py-2 outline-none text-sm mt-2">` : ''}`
+                        : (m.pass === true ? '<p class="text-xs text-emerald-400 mt-2">Founder: met</p>' : m.pass === false ? `<p class="text-xs text-red-400 mt-2">Founder: not yet${m.note ? '. ' + ecoEsc(m.note) : ''}</p>` : '')}
+                    </div>`;
+                }).join('')}
+                </div>
+                ${d.files && d.files.length ? `
+                <details class="mt-3">
+                    <summary class="text-xs text-zinc-400 cursor-pointer">Files as submitted (${d.files.length}), with fingerprints</summary>
+                    <div class="mt-2 space-y-2">
+                        ${d.files.map(f => `
+                        <div class="text-xs">
+                            ${f.url ? `<a href="${ecoUrl(f.url)}" target="_blank" rel="noopener" class="text-violet-400 hover:underline">${ecoEsc(f.name)}</a>` : `<span class="text-zinc-300">${ecoEsc(f.name)}</span>`}
+                            <span class="text-zinc-500">${size(Number(f.size) || 0)}</span>
+                            <p class="font-mono text-[11px] text-zinc-500 break-all">SHA-256 ${ecoEsc(f.sha256)}</p>
+                        </div>`).join('')}
+                        <p class="text-[11px] text-zinc-500">A fingerprint changes if a single byte of the file changes. This record was written when the work was submitted and cannot be edited by either side.</p>
+                    </div>
+                </details>` : ''}`;
+        }
+        function deliverySaveMarks(id, outcome) {
+            return deliveryCall({ action: 'review', deliveryId: id, outcome: outcome || 'draft', lines: DELIVERY.marks[id] || [] })
+                .catch(e => console.warn('could not save the checklist marks:', e.message));
+        }
+        function deliveryMark(id, i, pass) {
+            const m = DELIVERY.marks[id]; if (!m || !m[i] || !deliveryCanMark(id)) return;
+            m[i].pass = m[i].pass === pass ? null : pass;
+            if (m[i].pass !== false) m[i].note = '';
+            deliveryPaint(id);
+            deliverySaveMarks(id);
+        }
+        function deliveryNote(id, i, value) {
+            const m = DELIVERY.marks[id]; if (!m || !m[i]) return;
+            m[i].note = String(value || '').trim().slice(0, 600);
+            deliverySaveMarks(id);
+        }
+        /// The checklist behind one submission on the open job, if it has one loaded.
+        function deliveryOf(submissionIndex) {
+            const sub = currentProject && (currentProject.submissions || [])[submissionIndex];
+            const id = sub && sub.deliveryId;
+            return id && DELIVERY.got[id] ? { id, d: DELIVERY.got[id], marks: DELIVERY.marks[id] || [] } : null;
+        }
+        /// Feedback written from the lines marked "not yet", for the founder to edit.
+        function deliveryFeedback(dv) {
+            const open = dv.d.criteria.map((c, i) => ({ c, m: dv.marks[i] || {} })).filter(x => x.m.pass === false);
+            return open.length ? 'Not yet met:\n' + open.map(x => `- ${x.c}${x.m.note ? ': ' + x.m.note : ''}`).join('\n') : '';
+        }
+
         function showSubmitWorkModal(projectId, project, revisionIndex = null) {
             currentSubmitProjectId = projectId;
             currentSubmitProjectType = project.type;
@@ -9452,6 +9718,21 @@ function hideEditPostingModal() {
                 document.getElementById('boilerplate-btn').classList.add('hidden');
                 document.getElementById('file-label').textContent = 'Upload files (code, builds, screenshots, etc.)';
                 document.getElementById('submit-desc').placeholder = 'Describe what you built, deployment instructions, etc...';
+            }
+
+            // The posting's own "done when" list, answered line by line.
+            DELIVERY.project = project;
+            const checklist = document.getElementById('submit-checklist');
+            const criteria = project.type === 'fund' ? [] : deliveryCriteria(project);
+            if (criteria.length) {
+                const subs = project.submissions || [], last = subs[subs.length - 1];
+                const before = last && last.deliveryId && DELIVERY.got[last.deliveryId];
+                checklist.innerHTML = deliveryFormHtml(criteria, DELIVERY.draft[projectId] || (before && before.lines));
+                checklist.classList.remove('hidden');
+                document.getElementById('submit-desc').placeholder = 'Anything else the founder should know: how to run it, what to look at first...';
+            } else {
+                checklist.innerHTML = '';
+                checklist.classList.add('hidden');
             }
 
             modal.classList.remove('hidden');
@@ -9582,6 +9863,13 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
     if (!desc) { _submitWorkInProgress = false; return alert("Please provide a description or agreement text"); }
     if (tooShort(desc, 'Submission description')) { _submitWorkInProgress = false; return; }
 
+    // A posting with a "done when" list is delivered against it.
+    const _criteria = currentSubmitProjectType === 'fund' || !DELIVERY.project ? [] : deliveryCriteria(DELIVERY.project);
+    const _lines = deliveryFormRead(_criteria.length);
+    if (_criteria.length) DELIVERY.draft[currentSubmitProjectId] = _lines;
+    let _delivery = null;
+    const _urlOf = new Map();
+
     const reviewBtn = document.querySelector('#submit-work-modal button[onclick="submitWork()"]');
     if (reviewBtn) { reviewBtn.textContent = 'Scanning files...'; reviewBtn.disabled = true; }
 
@@ -9688,7 +9976,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
             }
 
             // ── Soft warning on scope issues (funding exempt) ──────────
-            if (currentSubmitProjectType !== 'fund') {
+            if (currentSubmitProjectType !== 'fund' && !_criteria.length) {
                 const recLabel = review.recommendation === 'approve'
                     ? 'APPROVED'
                     : review.recommendation === 'request_changes'
@@ -9705,6 +9993,29 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
             }
         }
 
+        // ── Check the files against the checklist ─────────────────────
+        if (_criteria.length) {
+            if (reviewBtn) { reviewBtn.textContent = 'Reading your files...'; reviewBtn.disabled = true; }
+            let gathered = null, verdict = null, why = '';
+            try {
+                gathered = await deliveryGather(filesInput.files);
+                if (reviewBtn) reviewBtn.textContent = 'Checking against the checklist... (20-40s)';
+                verdict = await deliveryCall({
+                    action: 'check', projectId: currentSubmitProjectId, summary: desc, link,
+                    lines: _lines, files: gathered.files, texts: gathered.texts, tree: gathered.tree
+                });
+            } catch (e) { why = e.message; console.warn('checklist check failed:', e.message); }
+            if (reviewBtn) { reviewBtn.textContent = 'Submit'; reviewBtn.disabled = false; }
+            if (verdict && verdict.checks && verdict.checks.length === _criteria.length) {
+                if (!await nqConfirm(deliveryVerdictText(verdict.criteria, verdict.checks, verdict.summary))) return;
+            } else if (!(verdict && verdict.none)) {
+                if (!await nqConfirm('Claude could not check your files against the checklist just now.' + (why ? '\n\n' + why : '')
+                    + '\n\nYou can still submit. The founder will see your answers to each line, without Claude\'s check.\n\nClick Continue to submit, or Cancel to try again.')) return;
+                verdict = null;
+            }
+            if (gathered) _delivery = { gathered, verdict: verdict && verdict.checks ? verdict : null };
+        }
+
         // ── Save submission to Firestore ──────────────────────────────
         const projectRef = db.collection("subprojects").doc(currentSubmitProjectId);
         const projectSnap = await projectRef.get();
@@ -9719,6 +10030,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                 await storageRef.put(file);
                 const url = await storageRef.getDownloadURL();
                 fileUrls.push(url);
+                _urlOf.set(file, url);
             } catch(e) {
                 console.warn('File upload failed:', file.name, e.message);
             }
@@ -9754,6 +10066,23 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                     : 'Nothing has been submitted, because the delivery could not be recorded on-chain.\n\n' + why + '\n\nYour text is still here. Submit again when you are ready.');
                 return;
             }
+        }
+
+        // The permanent record: the checklist, the answer to each line, every
+        // file with its fingerprint, and Claude's check. If it cannot be
+        // written the work is still submitted, just without the checklist.
+        if (_delivery) {
+            try {
+                const urls = {};
+                _delivery.gathered.byFile.forEach((sha, file) => { if (_urlOf.has(file)) urls[sha] = _urlOf.get(file); });
+                const v = _delivery.verdict;
+                const frozen = await deliveryCall({
+                    action: 'freeze', projectId: currentSubmitProjectId, summary: desc, link,
+                    lines: _lines, files: _delivery.gathered.files, urls,
+                    checks: v ? v.checks : null, claudeSummary: v ? v.summary : '', sig: v ? v.sig : ''
+                });
+                if (frozen.deliveryId) { submission.deliveryId = frozen.deliveryId; submission.deliveryNumber = frozen.number || null; }
+            } catch (e) { console.warn('could not write the delivery record:', e.message); }
         }
 
         // The chain has it; now the record of what was delivered. Tried a few
@@ -9868,6 +10197,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                             </span>
                         </div>
                         <p class="text-zinc-300 mt-3 line-clamp-6">${ecoEsc(sub.description)}</p>
+                        ${sub.deliveryId ? deliveryBox(sub) : ''}
                         ${sub.link ? `<p class="text-cyan-400 text-sm mt-2"><a href="${ecoUrl(sub.link)}" target="_blank" class="hover:underline">${ecoEsc(sub.link)}</a></p>` : ''}
                          ${sub.files && sub.files.length > 0 ? `
                         <div class="mt-3 space-y-1">
@@ -9911,6 +10241,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                     </div>`;
             });
             container.innerHTML = html;
+            deliveryLoadAll();
         }
 
         async function rerunVirusScan(projectId, submissionIndex) {
@@ -9930,6 +10261,13 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
             if (!currentProjectId || !currentProject) return;
             if (!connectedAddress) return alert("Please connect your wallet first.");
             if (!signer) return alert("Wallet not connected properly.");
+
+            // Lines of the checklist the founder has not marked as met.
+            const _dv = deliveryOf(submissionIndex);
+            if (_dv) {
+                const open = _dv.d.criteria.length - _dv.marks.filter(m => m.pass === true).length;
+                if (open > 0 && !await nqConfirm(`${open} of ${_dv.d.criteria.length} checklist lines are not marked as met.\n\nAccepting pays the builder in full. If something is missing, cancel and use Request Changes instead.\n\nClick Continue to accept anyway.`)) return;
+            }
 
             const isEquityBounty = currentProject?.escrowType === 'equity' || currentProject?.compensationType === 'equity';
             const confirmMsg = isEquityBounty
@@ -9955,6 +10293,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                     const projectRef = db.collection('subprojects').doc(currentProjectId);
                     const updatedSubmissions = [...currentProject.submissions];
                     updatedSubmissions[submissionIndex].status = 'accepted';
+                    if (_dv) deliverySaveMarks(_dv.id, 'accepted');
 
                     await projectRef.update({
                         submissions: updatedSubmissions,
@@ -10000,6 +10339,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                     const projectRef = db.collection('subprojects').doc(currentProjectId);
                     const updatedSubmissions = [...currentProject.submissions];
                     updatedSubmissions[submissionIndex].status = 'accepted';
+                    if (_dv) deliverySaveMarks(_dv.id, 'accepted');
                     await projectRef.update({
                         submissions: updatedSubmissions,
                         status: 'completed',
@@ -10104,6 +10444,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                     const updatedSubmissions = [...currentProject.submissions];
                     if (submissionIndex !== undefined && submissionIndex !== null) {
                         updatedSubmissions[submissionIndex].status = 'accepted';
+                    if (_dv) deliverySaveMarks(_dv.id, 'accepted');
                     }
 
                     await projectRef.update({
@@ -10206,6 +10547,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                     const projectRef = db.collection("subprojects").doc(currentProjectId);
                     const updatedSubmissions = [...currentProject.submissions];
                     updatedSubmissions[submissionIndex].status = 'accepted';
+                    if (_dv) deliverySaveMarks(_dv.id, 'accepted');
                     await projectRef.update({
                         submissions: updatedSubmissions,
                         status: "completed",
@@ -10248,7 +10590,8 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
         async function requestChanges(submissionIndex) {
             if (!currentProjectId || !currentProject) return;
 
-            const feedback = await nqPrompt("What changes would you like the other party to make?\n\nBe specific:");
+            const _dv = deliveryOf(submissionIndex);
+            const feedback = await nqPrompt("What changes would you like the other party to make?\n\nBe specific:", _dv ? deliveryFeedback(_dv) : undefined);
 
             if (feedback === null || feedback.trim() === "") return;
 
@@ -10266,6 +10609,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                 updatedSubmissions[submissionIndex].feedbackAt = new Date();
 
                 await projectRef.update({ submissions: updatedSubmissions });
+                if (_dv) deliverySaveMarks(_dv.id, 'changes');
 
                 alert("Feedback sent.");
                 notifyChangesRequested(currentProject, feedback.trim());
