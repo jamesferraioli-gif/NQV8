@@ -570,7 +570,8 @@ async function loadRaw(db) {
     // when the documents themselves are large.
     const [users, companies, holders, subprojects, sales, follows, reviews, posts] = await Promise.all([
         db.collection('users').select('username', 'fullName', 'walletAddress', 'walletHistory', 'education', 'workHistory', 'skills').get(),
-        db.collection('companies').select('name', 'entityType', 'type', 'verificationStatus', 'projectStatus', 'ownerUid', 'createdAt').get(),
+        db.collection('companies').select('name', 'entityType', 'type', 'verificationStatus', 'projectStatus', 'ownerUid', 'createdAt',
+                                        'description', 'website', 'nqverseImage').get(),
         db.collection('equityHolders').select('projectId', 'wallet', 'units').get(),
         db.collection('subprojects').where('type', 'in', ['build', 'fund'])
             .select('type', 'status', 'planNode', 'isPrivate', 'companyId', 'projectId', 'ownerUid', 'posterUid', 'posterUsername', 'posterName',
