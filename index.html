@@ -7908,6 +7908,21 @@ async function loadTotalFundingReceivedStat() {
         }
         
 
+        /// What the posting asked for, in full. It is shown while a bid is
+        /// open, and it stays on the posting once the work is under way and
+        /// after it is done: the builder needs it to do the job, and both
+        /// sides need it to judge the result.
+        function projectBriefHtml(project, open) {
+            if (!project || !project.description) return '';
+            return `<details class="mb-8 bg-zinc-800/40 border border-zinc-700 rounded-2xl"${open ? ' open' : ''}>
+                <summary class="px-5 py-4 text-sm font-semibold cursor-pointer select-none">${project.type === 'fund' ? 'What this request asked for' : 'What needs to be built'}</summary>
+                <div class="px-5 pb-6">
+                    <p class="text-sm text-zinc-300 leading-relaxed whitespace-pre-wrap break-words">${ecoEsc(project.description)}</p>
+                    ${project.category ? `<p class="text-xs text-violet-400 mt-3">Category: ${ecoEsc(project.category)}</p>` : ''}
+                </div>
+            </details>`;
+        }
+
         async function showProjectDetail(projectId, project) {
             currentProject = project;
             currentProjectId = projectId;
@@ -7955,6 +7970,7 @@ async function loadTotalFundingReceivedStat() {
                         <p class="text-sm text-zinc-400">Final Terms</p>
                         <p class="text-xl font-semibold">${ecoEsc(project.acceptedBid?.amount || project.compensation)}</p>
                     </div>
+                    ${projectBriefHtml(project, false)}
                     <button onclick="messageBidderFromDetail()" class="w-full py-4 border border-cyan-400 text-cyan-400 font-semibold rounded-3xl mb-4"><i class="fa-solid fa-comment" aria-hidden="true"></i> Open Chat</button>
                     ${isWorker && !(project.reviews || []).find(r => r.reviewerUid === currentUser?.uid) ? `
                     <button onclick="showReviewModal('${ecoJs(projectId)}', '${ecoJs((project.title||''))}')"
@@ -7975,6 +7991,7 @@ async function loadTotalFundingReceivedStat() {
                         <p class="text-xl font-semibold">${ecoEsc(project.acceptedBid?.amount || project.compensation)}</p>
                         ${extensionHtml(projectId, project)}
                     </div>
+                    ${projectBriefHtml(project, true)}
                     <div class="flex gap-3 mb-8">
                         <button onclick="messageBidderFromDetail()" class="flex-1 py-4 border border-cyan-400 text-cyan-400 font-semibold rounded-3xl"><i class="fa-solid fa-comment" aria-hidden="true"></i> Open Chat</button>
                     </div>
@@ -8000,7 +8017,7 @@ async function loadTotalFundingReceivedStat() {
             </span>
         </div>
 
-        <p class="text-zinc-300 leading-relaxed mb-6">${ecoEsc(project.description)}</p>
+        <p class="text-zinc-300 leading-relaxed mb-6 whitespace-pre-wrap break-words">${ecoEsc(project.description)}</p>
 
         ${project.category ? `<p class="text-sm text-violet-400 mb-4">Category: ${ecoEsc(project.category)}</p>` : ''}
 
