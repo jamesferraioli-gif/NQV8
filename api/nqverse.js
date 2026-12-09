@@ -82,6 +82,23 @@ const cash = v => {
     return str.includes('%') ? 0 : dollars(str);
 };
 const clip = (s, n) => { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n) : s; };
+/// A company's own website, as a link that is safe to put on a public card:
+/// http or https only, with https assumed when the founder typed a bare
+/// address such as www.example.com. Anything else is dropped.
+export const webLink = (s) => {
+    s = String(s == null ? '' : s).trim();
+    if (!s || /\s/.test(s) || s.length > 300) return '';
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(s)) s = 'https://' + s;
+    try { const u = new URL(s); return (u.protocol === 'https:' || u.protocol === 'http:') && u.hostname.includes('.') ? u.href : ''; }
+    catch (e) { return ''; }
+};
+/// The picture a founder uploaded for the card. Only a file held in the
+/// site's own storage is passed on, so the card cannot be made to load an
+/// image from somewhere else.
+export const cardPicture = (s) => {
+    s = String(s == null ? '' : s).trim();
+    return s.length <= 1000 && s.startsWith('https://firebasestorage.googleapis.com/') ? s : '';
+};
 // Seconds since 1970 from anything a document might hold a time as: a
 // Firestore timestamp, a Date, a number of milliseconds or an ISO string.
 const when = t => {
@@ -207,6 +224,9 @@ export function buildSnapshot(raw, now = Date.now()) {
         id: c.id, name: c.name || 'Unnamed company', entityType: c.entityType || c.type || '',
         verified: c.verificationStatus === 'verified', live: c.projectStatus === 'live',
         ownerUid: c.ownerUid || null, createdAt: secs(c.createdAt), members: new Map(),
+        // What a visitor sees when they open the company: what it is, where
+        // to find it, and a picture if the founder gave one.
+        description: clip(String(c.description || '').trim(), 600), website: webLink(c.website), picture: cardPicture(c.nqverseImage),
         bountyCounts: { open: 0, active: 0, done: 0 }, bountyTitles: [],
         value: 0, valueFrom: '', valueAt: 0, raised: 0, followers: companyFollowers.get(c.id) || 0
     }));
@@ -452,6 +472,7 @@ export function buildSnapshot(raw, now = Date.now()) {
         owner: pl.ownerUid, value: round2(pl.value), vf: pl.valueFrom, raised: round2(pl.raised), fol: pl.followers,
         bc: [pl.bountyCounts.open, pl.bountyCounts.active, pl.bountyCounts.done], bt: pl.bountyTitles,
         score: Math.round(pl.score * 1000) / 1000, work: pl.work, mc: pl.members.size,
+        ...(pl.description ? { desc: pl.description } : {}), ...(pl.website ? { web: pl.website } : {}), ...(pl.picture ? { img: pl.picture } : {}),
         m: listed.get(pl.id).map(m => [index.get(m.person.key),
             [...m.roles].reduce((bits, r) => bits | ROLE_BIT[r], 0), m.units, m.nb])
     }));
