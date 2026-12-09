@@ -223,6 +223,14 @@
             "dest": "/api/delivery.js"
         },
         {
+            "src": "/api/github",
+            "dest": "/api/github.js"
+        },
+        {
+            "src": "/api/github-webhook",
+            "dest": "/api/github-webhook.js"
+        },
+        {
             "src": "/api/mailbox",
             "dest": "/api/mailbox.js"
         },
