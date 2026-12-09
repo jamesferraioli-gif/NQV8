@@ -7994,6 +7994,7 @@ async function loadTotalFundingReceivedStat() {
                         ${extensionHtml(projectId, project)}
                     </div>
                     ${projectBriefHtml(project, true)}
+                    <div id="github-job"></div>
                     <div class="flex gap-3 mb-8">
                         <button onclick="messageBidderFromDetail()" class="flex-1 py-4 border border-cyan-400 text-cyan-400 font-semibold rounded-3xl"><i class="fa-solid fa-comment" aria-hidden="true"></i> Open Chat</button>
                     </div>
@@ -8248,6 +8249,7 @@ async function loadTotalFundingReceivedStat() {
             fillBidCostSlot(projectId, project).catch(() => {});
 
             if (isInProgress) renderSubmissions(project);
+            if (isInProgress) githubJobLoad(projectId, project);
             if (isInProgress) loadEscrowActions(projectId, project);
             if (project.type === 'fund' && project.listingId) {
                 const isPosterCheck = currentUser && (project.posterUid === currentUser.uid || project.ownerUid === currentUser.uid);
@@ -13163,7 +13165,7 @@ async function showCompanyDetail(companyId, company) {
         <div class="bg-zinc-800 rounded-3xl p-6 mb-8">
             <div class="flex justify-between mb-4">
                 <h3 class="font-semibold text-lg">Live Stats</h3>
-                ${isOwner ? `<div class="flex flex-wrap gap-2 justify-end"><button onclick="companyPictureSheet('${ecoJs(companyId)}')" class="px-5 py-2 border border-zinc-700 text-sm rounded-2xl"><i class="fa-solid fa-image" aria-hidden="true"></i> NQVerse picture</button><button onclick="showEditCompanyStats('${ecoJs(companyId)}', ${ecoEsc(JSON.stringify(company))})" class="px-5 py-2 bg-white text-black text-sm rounded-2xl"><i class="fa-solid fa-pen" aria-hidden="true"></i> Edit</button></div>` : ''}
+                ${isOwner ? `<div class="flex flex-wrap gap-2 justify-end"><button onclick="githubSheet('${ecoJs(companyId)}')" class="px-5 py-2 border border-zinc-700 text-sm rounded-2xl"><i class="fa-brands fa-github" aria-hidden="true"></i> GitHub</button><button onclick="companyPictureSheet('${ecoJs(companyId)}')" class="px-5 py-2 border border-zinc-700 text-sm rounded-2xl"><i class="fa-solid fa-image" aria-hidden="true"></i> NQVerse picture</button><button onclick="showEditCompanyStats('${ecoJs(companyId)}', ${ecoEsc(JSON.stringify(company))})" class="px-5 py-2 bg-white text-black text-sm rounded-2xl"><i class="fa-solid fa-pen" aria-hidden="true"></i> Edit</button></div>` : ''}
             </div>
             <div class="grid grid-cols-2 gap-6 text-sm">
                 <div><span class="text-zinc-400">Status:</span> <span class="font-medium ${company.projectStatus === 'live' ? 'text-emerald-400' : company.projectStatus === 'inactive' ? 'text-zinc-400' : 'text-amber-400'}">${company.projectStatus === 'live' ? 'Live' : company.projectStatus === 'inactive' ? 'Inactive' : 'In Development'}</span></div>
@@ -25316,6 +25318,196 @@ function ecoCompanyAbout(pl) {
 /// A picture for the company's card in the NQVerse. Optional: a company with
 /// none simply has no picture on its card.
 const COMPANY_PICTURE_MAX = 2 * 1024 * 1024;
+// ══════════════ GITHUB CONNECTION ══════════════
+// A founder connects one repository to a project. A builder who holds a bounty
+// on it can download the project files from the job page while the bounty is
+// in progress. The builder is never given access on GitHub itself: /api/github
+// checks the bounty on every download, so there is nothing to revoke later.
+async function githubCall(body) {
+    const res = await fetch('/api/github', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${await authToken()}` },
+        body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'GitHub could not be reached just now.');
+    return data;
+}
+
+// Coming back from GitHub after installing the app. What GitHub sent is put
+// aside and the address tidied straight away, so the one-time code is not left
+// in the address bar or the browser history.
+(function githubCatchReturn() {
+    try {
+        if (location.pathname !== '/github-connected') return;
+        const q = new URLSearchParams(location.search);
+        sessionStorage.setItem('nqvGithubReturn', JSON.stringify({
+            code: q.get('code') || '', installationId: q.get('installation_id') || '', action: q.get('setup_action') || '', at: Date.now()
+        }));
+        history.replaceState({}, '', '/');
+    } catch (e) { /* storage unavailable: the owner can start again from the project page */ }
+})();
+
+/// Finish the link once the person is signed in to NQVate.
+function githubFinishLink() {
+    let back = null;
+    try { back = JSON.parse(sessionStorage.getItem('nqvGithubReturn') || 'null'); } catch (e) { back = null; }
+    if (!back) return;
+    let tries = 0;
+    const timer = setInterval(async () => {
+        if (!(typeof currentUser !== 'undefined' && currentUser && currentUser.uid)) { if (++tries > 240) clearInterval(timer); return; }
+        clearInterval(timer);
+        try { sessionStorage.removeItem('nqvGithubReturn'); } catch (e) { /* nothing to clear */ }
+        let companyId = '';
+        try { companyId = sessionStorage.getItem('nqvGithubCompany') || ''; } catch (e) { companyId = ''; }
+        if (back.action === 'request' && !back.code) {
+            return nqvSheet(`<h2 class="text-xl font-bold mb-2">Waiting for approval</h2><p class="text-sm text-zinc-300">The owner of that GitHub organisation has to approve the NQVate app first. Once they have, open your project and choose GitHub again.</p>`);
+        }
+        // Back from changing which repositories the app can see: nothing new to prove.
+        if (back.action === 'update' && !back.code) { if (companyId) githubSheet(companyId); return; }
+        if (!back.code || Date.now() - back.at > 9 * 60 * 1000) {
+            return nqvSheet(`<h2 class="text-xl font-bold mb-2">That took too long</h2><p class="text-sm text-zinc-300">GitHub's confirmation lasts ten minutes. Open your project and choose GitHub to connect again.</p>`);
+        }
+        try {
+            const r = await githubCall({ action: 'link', code: back.code, installationId: back.installationId });
+            if (r.pending) return nqvSheet(`<h2 class="text-xl font-bold mb-2">Waiting for approval</h2><p class="text-sm text-zinc-300">The owner of that GitHub organisation has to approve the NQVate app first. Once they have, open your project and choose GitHub again.</p>`);
+            if (companyId) return githubSheet(companyId);
+            nqvSheet(`<h2 class="text-xl font-bold mb-2">GitHub is linked</h2><p class="text-sm text-zinc-300">Open one of your projects and choose GitHub to pick the repository builders work from.</p>`);
+        } catch (e) {
+            nqvSheet(`<h2 class="text-xl font-bold mb-2">GitHub was not linked</h2><p class="text-sm text-zinc-300">${ecoEsc(e.message)}</p>`);
+        }
+    }, 500);
+}
+githubFinishLink();
+
+/// Send the owner to GitHub to install the app, or to change which
+/// repositories it can see.
+function githubStart(companyId, slug) {
+    try { sessionStorage.setItem('nqvGithubCompany', companyId); } catch (e) { /* they can reopen the sheet by hand */ }
+    window.location.href = 'https://github.com/apps/' + encodeURIComponent(slug) + '/installations/new';
+}
+
+async function githubSheet(companyId, change) {
+    if (!currentUser) { showAuthModal(); return; }
+    nqvSheet(`<h2 class="text-xl font-bold mb-2">GitHub</h2><p class="text-sm text-zinc-400">Loading...</p>`);
+    let s;
+    try { s = await githubCall({ action: 'status', companyId }); }
+    catch (e) { return nqvSheet(`<h2 class="text-xl font-bold mb-2">GitHub</h2><p class="text-sm text-zinc-300">${ecoEsc(e.message)}</p>`); }
+    const slug = ecoJs(s.slug || ''), cid = ecoJs(companyId);
+    const how = `<p class="text-sm text-zinc-300 mb-4">A builder who wins a bounty on this project can download the project files from the job page while the bounty is in progress. The moment it is completed, refunded or cancelled, the download stops. Builders are never added to your repository on GitHub.</p>`;
+
+    if (s.link && !change) {
+        return nqvSheet(`<h2 class="text-xl font-bold mb-2">GitHub</h2>
+            <div class="bg-zinc-800 rounded-2xl p-4 mb-4">
+                <p class="text-xs text-zinc-400">Connected repository</p>
+                <p class="font-semibold break-all">${ecoEsc(s.link.repo)}</p>
+                <p class="text-xs text-zinc-400 mt-1">${s.link.private ? 'Private' : 'Public'}, branch ${ecoEsc(s.link.branch)}</p>
+            </div>
+            ${how}
+            <div class="flex gap-3">
+                <button onclick="githubDisconnect('${cid}')" class="flex-1 py-3 border border-zinc-700 rounded-xl text-sm font-medium">Disconnect</button>
+                <button onclick="githubSheet('${cid}', true)" class="flex-1 py-3 bg-white text-black font-semibold rounded-xl text-sm">Change repository</button>
+            </div>`);
+    }
+    if (!s.installs.length) {
+        return nqvSheet(`<h2 class="text-xl font-bold mb-2">Connect GitHub</h2>
+            ${how}
+            <p class="text-sm text-zinc-300 mb-4">You will be taken to GitHub to install the NQVate app. Choose "Only select repositories" there and pick the ones you want to use; NQVate can see nothing else.</p>
+            <div class="flex gap-3">
+                <button onclick="nqvSheetClose()" class="flex-1 py-3 border border-zinc-700 rounded-xl text-sm font-medium">Cancel</button>
+                <button onclick="githubStart('${cid}', '${slug}')" class="flex-1 py-3 bg-white text-black font-semibold rounded-xl text-sm">Continue to GitHub</button>
+            </div>`);
+    }
+    nqvSheet(`<h2 class="text-xl font-bold mb-2">Choose a repository</h2>
+        ${how}
+        ${s.installs.length > 1 ? `<label for="github-install" class="text-sm font-semibold block mb-2">GitHub account</label>
+        <select id="github-install" onchange="githubFillRepos()" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm mb-4">${s.installs.map(i => `<option value="${ecoEsc(i.id)}">${ecoEsc(i.account)}</option>`).join('')}</select>`
+        : `<input type="hidden" id="github-install" value="${ecoEsc(s.installs[0].id)}">`}
+        <label for="github-repo" class="text-sm font-semibold block mb-2">Repository</label>
+        <select id="github-repo" class="w-full bg-zinc-800 border border-zinc-700 rounded-2xl px-4 py-3 text-sm mb-2"><option value="">Loading...</option></select>
+        <p class="text-xs text-zinc-400 mb-4">Not listed? <button onclick="githubStart('${cid}', '${slug}')" class="text-cyan-400 hover:underline">Change which repositories NQVate can see on GitHub</button>, then come back here.</p>
+        <p id="github-status" role="status" class="hidden mb-4 p-4 rounded-2xl bg-zinc-800 text-sm text-zinc-300 text-center"></p>
+        <div class="flex gap-3">
+            <button onclick="nqvSheetClose()" class="flex-1 py-3 border border-zinc-700 rounded-xl text-sm font-medium">Cancel</button>
+            <button onclick="githubConnect('${cid}')" id="github-go" class="flex-1 py-3 bg-white text-black font-semibold rounded-xl text-sm">Connect</button>
+        </div>`);
+    githubFillRepos();
+}
+
+async function githubFillRepos() {
+    const inst = document.getElementById('github-install'), sel = document.getElementById('github-repo');
+    if (!inst || !sel) return;
+    sel.innerHTML = '<option value="">Loading...</option>';
+    try {
+        const r = await githubCall({ action: 'repos', installationId: inst.value });
+        sel.innerHTML = r.repos.length
+            ? r.repos.map(x => `<option value="${ecoEsc(x.name)}">${ecoEsc(x.name)}${x.private ? ' (private)' : ''}</option>`).join('')
+            : '<option value="">No repositories shared with NQVate yet</option>';
+    } catch (e) {
+        sel.innerHTML = '<option value="">Could not load repositories</option>';
+        const st = document.getElementById('github-status'); if (st) { st.classList.remove('hidden'); st.textContent = e.message; }
+    }
+}
+
+async function githubConnect(companyId) {
+    if (githubConnect.busy) return;
+    const inst = document.getElementById('github-install'), sel = document.getElementById('github-repo'), st = document.getElementById('github-status');
+    const say = m => { if (st) { st.classList.remove('hidden'); st.textContent = m; } };
+    if (!sel || !sel.value) return say('Choose a repository first.');
+    githubConnect.busy = true; say('Connecting...');
+    try {
+        await githubCall({ action: 'connect', companyId, installationId: inst.value, repo: sel.value });
+        try { sessionStorage.removeItem('nqvGithubCompany'); } catch (e) { /* nothing to clear */ }
+        githubSheet(companyId);
+    } catch (e) { say(e.message); }
+    finally { githubConnect.busy = false; }
+}
+
+async function githubDisconnect(companyId) {
+    if (!await nqConfirm('Disconnect this repository?\n\nBuilders on this project will no longer be able to download the project files. The NQVate app stays installed on your GitHub account until you remove it there.')) return;
+    try { await githubCall({ action: 'disconnect', companyId }); githubSheet(companyId); }
+    catch (e) { alert(e.message); }
+}
+
+/// The project files card on a job in progress.
+async function githubJobLoad(projectId, project) {
+    const box = document.getElementById('github-job');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!currentUser || !project || project.type === 'fund') return;
+    let j;
+    try { j = await githubCall({ action: 'job', projectId }); } catch (e) { return; }
+    const now = document.getElementById('github-job');
+    if (!now || !j.connected || currentProjectId !== projectId) return;
+    now.innerHTML = j.role === 'builder' ? `
+        <div class="bg-zinc-800 rounded-3xl p-6 mb-8">
+            <p class="text-sm text-zinc-400">Project files</p>
+            <p class="font-semibold break-all">${ecoEsc(j.repo)}</p>
+            <p class="text-sm text-zinc-300 mt-2">Download the current files to work from. They are available here while you hold this bounty.</p>
+            <button onclick="githubDownload('${ecoJs(projectId)}')" id="github-download" class="mt-4 px-5 py-3 bg-white text-black font-semibold rounded-2xl text-sm"${j.canDownload ? '' : ' disabled'}><i class="fa-solid fa-download" aria-hidden="true"></i> Download project files</button>
+            <p id="github-download-status" role="status" class="hidden text-sm text-zinc-300 mt-3"></p>
+        </div>` : `
+        <div class="bg-zinc-800 rounded-3xl p-6 mb-8">
+            <p class="text-sm text-zinc-400">Project files</p>
+            <p class="font-semibold break-all">${ecoEsc(j.repo)}</p>
+            <p class="text-sm text-zinc-300 mt-2">Your builder can download these files from this page while the bounty is in progress. They have no access on GitHub itself.</p>
+        </div>`;
+}
+
+async function githubDownload(projectId) {
+    if (githubDownload.busy) return;
+    const btn = document.getElementById('github-download'), st = document.getElementById('github-download-status');
+    const say = m => { if (st) { st.classList.remove('hidden'); st.textContent = m; } };
+    githubDownload.busy = true; if (btn) btn.disabled = true; say('Fetching the files from GitHub...');
+    try {
+        const r = await githubCall({ action: 'download', projectId });
+        say('Your download is starting' + (r.sha ? ' (version ' + String(r.sha).slice(0, 7) + ')' : '') + '. Unzip it, do the work, and submit your changed files as a zip when you deliver.');
+        const a = document.createElement('a'); a.href = r.url; a.rel = 'noopener'; a.download = r.name || 'project-files.zip';
+        document.body.appendChild(a); a.click(); a.remove();
+    } catch (e) { say(e.message); }
+    finally { githubDownload.busy = false; if (btn) btn.disabled = false; }
+}
+
 async function companyPictureSheet(companyId) {
     if (!currentUser) { showAuthModal(); return; }
     let company = null;
