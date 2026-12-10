@@ -18483,6 +18483,11 @@ function showCompanyManageModal(companyId, company) {
                         class="w-full py-3 border border-zinc-600 text-zinc-300 text-sm rounded-xl hover:bg-zinc-800">
                     <i class="fa-solid fa-chart-column" aria-hidden="true"></i> View Cap Table
                 </button>
+                ${isVerified ? '' : `
+                <button onclick="document.getElementById('company-manage-modal').remove(); showVerificationModal(window._manageModalCompanyId)"
+                        class="w-full py-3 border border-violet-500/50 text-violet-400 text-sm rounded-xl hover:bg-violet-500/10">
+                    <i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Verify Entity
+                </button>`}
                 <div class="grid grid-cols-2 gap-2">
                     <button onclick="document.getElementById('company-manage-modal').remove(); showCompanyAnalytics(window._manageModalCompanyId)"
                             class="w-full py-3 border border-zinc-600 text-zinc-300 text-sm rounded-xl hover:bg-zinc-800">
@@ -27620,22 +27625,6 @@ async function showsAdminRemove(postId) {
         </div>
     </div>
 
-    <!-- ===== GROW: live companies ===== -->
-    <div id="studio-grow" class="mt-14 pt-10 border-t border-zinc-800">
-        <h2 class="text-2xl font-bold mb-1">Grow</h2>
-        <p class="text-zinc-400 mb-6">Your launchpad for live products. Manage metrics, equity, funding, and growth.</p>
-        <div id="grow-empty" class="hidden text-center py-12">
-            <div class="text-5xl mb-4"><i class="fa-solid fa-rocket" aria-hidden="true"></i></div>
-            <p class="text-xl font-bold mb-2">No live projects yet</p>
-            <p class="text-zinc-400 mb-2">Mark a project as <span class="text-emerald-400"><span class="nq-dot nq-dot-green" aria-hidden="true"></span> Live</span> from your profile to see it here.</p>
-            <p class="text-zinc-400 mb-6">Create a project to unlock the Grow launchpad.</p>
-            <button onclick="showCreateProjectModal()"
-                    class="px-8 py-4 bg-gradient-to-r from-cyan-400 to-violet-500 text-black font-semibold rounded-2xl">
-                Create a Project
-            </button>
-        </div>
-        <div id="grow-companies" class="grid grid-cols-1 md:grid-cols-2 gap-6"></div>
-    </div>
 </div>
 
 <!-- PRODUCT DEVELOPMENT GUIDE -->
