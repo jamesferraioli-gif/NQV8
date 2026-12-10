@@ -10817,7 +10817,7 @@ This is a binding legal agreement. Consult your own attorney before signing.`;
                         if (payErr.message === 'PLATFORM_GAS_ERROR') {
                                 alert('We couldn\'t complete this right now due to a platform issue on our side.\n\nNothing has been lost — your funds and this bounty are unaffected. Our team has been notified automatically. Please try again shortly.');
                         } else {
-                            alert('Review saved but on-chain payment failed: ' + payErr.message + '\nPlease transfer equity manually from Studio → Grow → Cap Table.');
+                            alert('Review saved but on-chain payment failed: ' + payErr.message + '\nPlease transfer equity manually from Studio → Manage → View Cap Table.');
                         }
                         // Record it so a pending release is recoverable rather than lost.
                         try {
@@ -13540,7 +13540,7 @@ async function revokeDataRoomAccess(companyId, uid) {
 async function showEditCompanyStats(companyId, company) {
     const website = await nqPrompt("Website URL:", company.website || '');
     if (website === null) return;
-    const statusStr = await nqPrompt("Project status:\n1 = Live (appears in Grow)\n2 = In Development\n3 = Inactive\n\nEnter 1, 2, or 3:", company.projectStatus === 'live' ? '1' : company.projectStatus === 'inactive' ? '3' : '2');
+    const statusStr = await nqPrompt("Project status:\n1 = Live\n2 = In Development\n3 = Inactive\n\nEnter 1, 2, or 3:", company.projectStatus === 'live' ? '1' : company.projectStatus === 'inactive' ? '3' : '2');
     if (statusStr === null) return;
     const projectStatus = statusStr.trim() === '1' ? 'live' : statusStr.trim() === '3' ? 'inactive' : 'in-development';
     const isActive = projectStatus !== 'inactive';
@@ -14062,7 +14062,7 @@ async function submitFundingPosting() {
         const companySnap = await db.collection('companies').doc(selectedFundingProjectId).get();
         if (!companySnap.data()?.investorDeck) {
             document.getElementById('funding-deck-notice')?.classList.remove('hidden');
-            return failPost("An investor deck is required before posting a funding request.\n\nGenerate one from Studio → Grow → Verify Metrics, or use the button in this form.");
+            return failPost("An investor deck is required before posting a funding request.\n\nGenerate one from Studio → Manage, or use the button in this form.");
         }
     } catch(e) {
         console.warn('Deck check failed:', e.message);
@@ -22326,7 +22326,15 @@ function studioRenderBoard() {
     const has = !!STUDIO.id;
     empty.classList.toggle('hidden', has);
     wrap.classList.toggle('hidden', !has);
-    if (!has) return;
+    if (!has) {
+        // With no project at all, say how to start; with some, say to pick one.
+        const sel = document.getElementById('studio-project-select');
+        const none = !sel || ![...sel.options].some(o => o.value);
+        const first = document.getElementById('plan-empty-first'), pick = document.getElementById('plan-empty-pick');
+        if (first) first.classList.toggle('hidden', !none);
+        if (pick) pick.classList.toggle('hidden', none);
+        return;
+    }
     const c = STUDIO.company || {}, k = studioCounts(STUDIO.nodes);
     document.getElementById('flowmap-project-name').textContent = c.name || '';
     document.getElementById('flowmap-project-desc').textContent = c.description || '';
@@ -27551,6 +27559,10 @@ async function showsAdminRemove(postId) {
                     class="px-5 py-3 border border-zinc-700 text-white font-medium rounded-2xl text-sm flex items-center gap-2 hover:bg-zinc-800 flex-shrink-0">
                 <i class="fa-solid fa-gear" aria-hidden="true"></i> Manage
             </button>
+            <button onclick="showCreateProjectModal()"
+                    class="px-5 py-3 border border-zinc-700 text-white font-medium rounded-2xl text-sm flex items-center gap-2 hover:bg-zinc-800 flex-shrink-0">
+                <i class="fa-solid fa-plus" aria-hidden="true"></i> New project
+            </button>
             <button onclick="showNewFlowMapModal()"
                     class="px-5 py-3 bg-white text-black font-semibold rounded-2xl text-sm flex items-center gap-2 hover:bg-cyan-400 transition-colors flex-shrink-0">
                 <i class="fa-solid fa-plus"></i> New Plan
@@ -27559,13 +27571,25 @@ async function showsAdminRemove(postId) {
 
         <!-- Empty state — shown when no project selected -->
         <div id="plan-empty" class="text-center py-20">
-            <div class="text-6xl mb-4"><i class="fa-solid fa-map" aria-hidden="true"></i></div>
-            <p class="text-2xl font-bold mb-2">No plan yet</p>
-            <p class="text-zinc-400 mb-6">Select a project above, or create a new plan. Add nodes manually for free, or let Claude generate a full development path for 500 NQV8.</p>
-            <button onclick="showNewFlowMapModal()"
-                    class="px-8 py-4 bg-white text-black font-semibold rounded-2xl hover:bg-cyan-400 transition-colors">
-                + Create a Plan
-            </button>
+            <!-- Someone with no project yet: the first thing to do is make one -->
+            <div id="plan-empty-first" class="hidden">
+                <div class="text-6xl mb-4"><i class="fa-solid fa-rocket" aria-hidden="true"></i></div>
+                <p class="text-2xl font-bold mb-2">Create your first project</p>
+                <p class="text-zinc-400 mb-6">A project is the company or product you are building. Once it exists you can plan it here, post parts of it for bids, and manage it from this page. Creating one is free.</p>
+                <button onclick="showCreateProjectModal()"
+                        class="px-8 py-4 bg-white text-black font-semibold rounded-2xl hover:bg-cyan-400 transition-colors">
+                    + Create a project
+                </button>
+            </div>
+            <div id="plan-empty-pick">
+                <div class="text-6xl mb-4"><i class="fa-solid fa-map" aria-hidden="true"></i></div>
+                <p class="text-2xl font-bold mb-2">No plan yet</p>
+                <p class="text-zinc-400 mb-6">Select a project above, or create a new plan. Add nodes manually for free, or let Claude generate a full development path for 500 NQV8.</p>
+                <button onclick="showNewFlowMapModal()"
+                        class="px-8 py-4 bg-white text-black font-semibold rounded-2xl hover:bg-cyan-400 transition-colors">
+                    + Create a Plan
+                </button>
+            </div>
         </div>
 
         <!-- Flow map canvas — shown when project selected -->
@@ -28008,7 +28032,7 @@ async function showsAdminRemove(postId) {
                     </div>
                     <div class="bg-zinc-800 rounded-2xl p-5">
                         <p class="font-semibold text-emerald-400 mb-2">Grow</p>
-                        <p class="text-zinc-400 text-sm">Once your project is live, manage it from Grow. View Claude-verified metrics, generate an investor deck, post funding requests, and manage equity from one place.</p>
+                        <p class="text-zinc-400 text-sm">Once your project is live, run it from the Manage button in Studio. View Claude-verified metrics, generate an investor deck, post funding requests, and manage equity from one place.</p>
                     </div>
                 </div>
                 <div class="bg-violet-500/10 border border-violet-500/20 rounded-2xl p-4">
