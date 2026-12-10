@@ -13112,9 +13112,10 @@ async function showCompanyDetail(companyId, company) {
     const content = document.getElementById('detail-content');
     const isOwner = currentUser && company.ownerUid === currentUser.uid;
 
-    // Load subprojects for this company
+    // The owner works with tasks on the Studio board, so the list is only
+    // loaded and shown here for someone else looking at the company.
     let subHTML = '<p class="text-zinc-400 text-sm">No tasks yet.</p>';
-    try {
+    if (!isOwner) try {
         const subSnap = await db.collection("subprojects")
             .where("companyId", "==", companyId)
             .orderBy("createdAt", "desc")
@@ -13250,8 +13251,8 @@ async function showCompanyDetail(companyId, company) {
         ${equityHTML}
         ${statsHTML}
         ${shareholdersHTML}
-        <h3 class="text-xl font-semibold mb-4">Tasks / Subprojects</h3>
-        <div class="space-y-3">${subHTML}</div>
+        ${isOwner ? '' : `<h3 class="text-xl font-semibold mb-4">Tasks / Subprojects</h3>
+        <div class="space-y-3">${subHTML}</div>`}
 
         <div class="mt-8">
             <h3 class="font-semibold text-lg mb-3 flex items-center gap-2">
